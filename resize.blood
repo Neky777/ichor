@@ -22,8 +22,9 @@ fn Grid.resized(g: Grid, width: u64, height: u64, limit: u64, rev: u64) -> Grid 
         if start + i < g.lines.len() {
             let old = g.index(start + i)
             let n = std.num.min(g.cols, width)
-            if n < g.cols && g.lines[old].cells[n].scalar == 0 { n -= 1 }
-            for j in 0..n { row.cells[j] = g.lines[old].cells[j] }
+            if n < g.cols && g.lines[old].cell(n).scalar == 0 { n -= 1 }
+            for j in 0..n { row.cells[j] = g.lines[old].cell(j) }
+            row.written = n
         }
         lines.push(move row)
     }

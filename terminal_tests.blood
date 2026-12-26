@@ -101,3 +101,44 @@ test "unfinished UTF-8 input is retained across feeds and closed once at EOF" {
     t.finish()
     assert t.line(0) == Option.Some("�x�")
 }
+
+test "runs agree with bytewise decoding at wraps, controls and glyph boundaries" {
+    let data = std.bytes.of_str("中中\r\x1b[35mА│БВ҃Г\x1b[0m\r\nλ京é✓\x1b[2G─яд\x1b[K")
+    let bulk = Terminal.new(4, 3, 2)
+    let fragmented = Terminal.new(4, 3, 2)
+    bulk.feed(data)
+    for i in 0..data.len() { fragmented.feed(data[i..(i + 1)]) }
+    assert bulk.history(0) == Option.Some("А│БВ҃") && bulk.history(0) == fragmented.history(0)
+    assert bulk.line(0) == Option.Some("Г") && bulk.line(1) == Option.Some("λ京é")
+    assert bulk.line(2) == Option.Some("✓─я")
+    assert bulk.cursor_x() == fragmented.cursor_x() && bulk.cursor_y() == fragmented.cursor_y()
+    for y in 0..3 {
+        for x in 0..4 { assert bulk.cell(x, y) == fragmented.cell(x, y) }
+    }
+}
+
+test "invalid UTF-8, C1 and split sequences do not get consumed as runs" {
+    let t = Terminal.new(24, 1, 0)
+    t.feed(['a', 0xc2, 0x85, 0xc0, 0x80, 0xe0, 0x80, 0x80, 0xed, 0xa0, 0x80, 0xd0])
+    t.feed([0x91, 0xc2, 27, '[', '3', '1', 'm', 0xe2, 0x94])
+    t.feed([0x80])
+    assert t.line(0) == Option.Some("a����Б�─")
+    assert t.cell(7, 0) == Option.Some(Cell { scalar: 0x2500, style: Style { fg: 0x01000001 } })
+}
+
+test "recycled rows hide stale glyphs and preserve erased background through edits and resize" {
+    let t = Terminal.new(6, 2, 0)
+    t.feed("a中xyz\r\nnext\x1b[44m\r\n")
+    let blue = Cell { style: Style { bg: 0x01000004 } }
+    assert t.line(1) == Option.Some("")
+    for x in 0..6 { assert t.cell(x, 1) == Option.Some(blue) }
+    t.feed("\x1b[0m\x1b[4GБ\x1b[2G\x1b[P")
+    assert t.line(1) == Option.Some("  Б")
+    assert t.cell(1, 1) == Option.Some(blue) && t.cell(4, 1) == Option.Some(blue)
+    t.feed("\x1b[3G\x1b[41m\x1b[K")
+    t.resize(8, 2)
+    assert t.line(1) == Option.Some("")
+    assert t.cell(1, 1) == Option.Some(blue)
+    assert t.cell(5, 1) == Option.Some(Cell { style: Style { bg: 0x01000001 } })
+    assert t.cell(6, 1) == Option.Some(Cell {})
+}

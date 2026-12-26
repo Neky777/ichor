@@ -20,7 +20,19 @@ namespace ichor
 /// presentation. Combining-mark coverage is curated (Latin, Cyrillic,
 /// Hebrew, Arabic, NKo, major Indic scripts, Thai, Lao, Tibetan, common
 /// symbol marks, Hangul jamo); rare script-specific marks may return 1.
+@inline
 pub fn cell_width(scalar: u32) -> u64 {
+    // Below the Hebrew marks everything is narrow except these controls
+    // and marks. Keep this classification shared by bulk and scalar writes.
+    if scalar < 0x0591 {
+        if scalar <= 0x1f || (scalar >= 0x7f && scalar <= 0x9f)
+            || scalar == 0xad || (scalar >= 0x0300 && scalar <= 0x036f)
+            || (scalar >= 0x0483 && scalar <= 0x0489) { return 0 }
+        return 1
+    }
+    // Box drawing, block elements and common geometric shapes.
+    if scalar >= 0x2500 && scalar < 0x25FD { return 1 }
+    if scalar >= 0x4E00 && scalar <= 0x9FFF { return 2 }
     if scalar > 0x10FFFF || (scalar >= 0xD800 && scalar <= 0xDFFF) {
         return 1
     }
@@ -61,15 +73,9 @@ pub fn push_scalar(mut out: std.bytes.Bytes, scalar: u32) {
 }
 
 priv fn is_zero_width(c: u32) -> bool {
-    // C0 controls, DEL, and C1 controls.
-    if c <= 0x001F || (c >= 0x007F && c <= 0x009F) {
-        return true
-    }
-
-    // Soft hyphen, joiners, bidi and format controls, variation selectors,
+    // Joiners, bidi and format controls, variation selectors,
     // tag characters, and other default-ignorable scalars.
-    if c == 0x00AD
-        || c == 0x061C
+    if c == 0x061C
         || c == 0x070F
         || (c >= 0x0890 && c <= 0x0891)
         || c == 0x08E2
@@ -88,11 +94,9 @@ priv fn is_zero_width(c: u32) -> bool {
         return true
     }
 
-    // Combining marks: generic diacritics, Cyrillic, Hebrew, Arabic, NKo,
+    // Combining marks: Hebrew, Arabic, NKo,
     // major Indic scripts, Sinhala, Thai, Lao, and Tibetan.
-    if (c >= 0x0300 && c <= 0x036F)
-        || (c >= 0x0483 && c <= 0x0489)
-        || (c >= 0x0591 && c <= 0x05BD)
+    if (c >= 0x0591 && c <= 0x05BD)
         || c == 0x05BF
         || (c >= 0x05C1 && c <= 0x05C2)
         || (c >= 0x05C4 && c <= 0x05C5)
@@ -223,7 +227,6 @@ priv fn is_wide(c: u32) -> bool {
         || (c >= 0x3041 && c <= 0x3247)
         || (c >= 0x3250 && c <= 0x33FF)
         || (c >= 0x3400 && c <= 0x4DBF)
-        || (c >= 0x4E00 && c <= 0x9FFF)
         || (c >= 0xA000 && c <= 0xA4C6)
         || (c >= 0xF900 && c <= 0xFAFF)
         || (c >= 0xFE10 && c <= 0xFE19)

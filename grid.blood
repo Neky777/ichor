@@ -10,19 +10,36 @@ pub struct Cell {
 }
 
 struct Row {
+    // Only [0, written) holds live cells. The rest is a uniform blank
+    // suffix, so scrolling or clearing a line can reuse its storage in O(1).
     cells: Vec<Cell>
+    written: u64 = 0
+    blank_bg: u32 = 0
     changed: u64
 }
 
 fn Row.blank(cols: u64, style: Style, revision: u64) -> Row {
     let cells = Vec.with_capacity<Cell>(cols)
     for _ in 0..cols { cells.push(Cell { style }) }
-    Row { cells: move cells, changed: revision }
+    Row { cells: move cells, blank_bg: style.bg, changed: revision }
+}
+
+fn Row.cell(row: Row, at: u64) -> Cell {
+    if at < row.written { return row.cells[at] }
+    Cell { style: Style { bg: row.blank_bg } }
+}
+
+// Materialize only a gap before an out-of-order write or an in-place edit.
+fn Row.extend(mut row: Row, to: u64) {
+    if to <= row.written { return }
+    let blank = Cell { style: Style { bg: row.blank_bg } }
+    for i in row.written..to { row.cells[i] = blank }
+    row.written = to
 }
 
 // Break both halves of a glyph before overwriting one of them.
 fn Row.split(mut row: Row, at: u64) {
-    if at > 0 && at < row.cells.len() && row.cells[at].scalar == 0 {
+    if at > 0 && at < row.written && row.cells[at].scalar == 0 {
         row.cells[at - 1] = Cell {}
         row.cells[at] = Cell {}
     }
@@ -30,13 +47,21 @@ fn Row.split(mut row: Row, at: u64) {
 
 fn Row.erase(mut row: Row, start: u64, end: u64, style: Style, revision: u64) {
     row.split(start)
-    row.split(end)
-    for x in start..end { row.cells[x] = Cell { style } }
+    row.extend(start)
     row.changed = revision
+    if end == row.cells.len() {
+        row.written = start
+        row.blank_bg = style.bg
+    } else {
+        row.split(end)
+        for x in start..end { row.cells[x] = Cell { style } }
+        row.written = std.num.max(row.written, end)
+    }
 }
 
 fn Row.edit(mut row: Row, x: u64, amount: u64, insert: bool, style: Style, rev: u64) {
     let end = row.cells.len()
+    row.extend(end)
     let n = std.num.min(amount, end - x)
     row.split(x)
     if insert {
@@ -109,7 +134,10 @@ fn Grid.clear_row(mut g: Grid, y: u64, start: u64, end: u64, rev: u64) {
 fn Grid.copy_row(mut g: Grid, from: u64, to: u64, rev: u64) {
     let source = g.visible(from)
     let dest = g.visible(to)
-    for i in 0..g.cols { g.lines[dest].cells[i] = g.lines[source].cells[i] }
+    let n = g.lines[source].written
+    for i in 0..n { g.lines[dest].cells[i] = g.lines[source].cells[i] }
+    g.lines[dest].written = n
+    g.lines[dest].blank_bg = g.lines[source].blank_bg
     g.lines[dest].changed = rev
 }
 
@@ -164,6 +192,7 @@ fn Grid.put(mut g: Grid, scalar: u32, width: u64, modes: Modes, rev: u64) {
         let slot = g.visible(g.cursor.y)
         let x = g.cursor.x
         if !g.cursor.pending { x -= 1 }
+        g.lines[slot].extend(x + 1)
         if x > 0 && g.lines[slot].cells[x].scalar == 0 { x -= 1 }
         g.lines[slot].cells[x].mark = scalar
         g.lines[slot].changed = rev
@@ -182,10 +211,12 @@ fn Grid.put(mut g: Grid, scalar: u32, width: u64, modes: Modes, rev: u64) {
         let blank = g.blank_style()
         g.lines[slot].edit(x, len, true, blank, rev)
     }
+    g.lines[slot].extend(x)
     g.lines[slot].split(x)
     g.lines[slot].split(x + len)
     g.lines[slot].cells[x] = Cell { scalar: if fit { scalar } else { 0xfffd }, style: pen }
     if len == 2 { g.lines[slot].cells[x + 1] = Cell { scalar: 0, style: pen } }
+    g.lines[slot].written = std.num.max(g.lines[slot].written, x + len)
     g.lines[slot].changed = rev
     g.cursor.x = std.num.min(x + len, g.cols - 1)
     g.cursor.pending = modes.wrap && x + len == g.cols
@@ -289,35 +320,54 @@ fn Grid.command(mut g: Grid, final_byte: u8, params: [u64], rev: u64) {
     }
 }
 
-// A printable ASCII run shares one style and one physical row. Only its two
-// boundaries can split an existing wide glyph. Stop before any control or
-// UTF-8 lead byte so the parser remains the sole owner of escape state.
-priv fn Row.ascii(mut row: Row, x: u64, pen: Style, bytes: [u8], rev: u64) -> u64 {
+@derive(Copy)
+priv struct Run { used: u64, end: u64 }
+
+// One style and one physical row. Only the boundaries can split an old
+// wide glyph. Byte offsets and cell positions diverge on the first multibyte scalar.
+priv fn Row.write_run(mut row: Row, x: u64, pen: Style, bytes: [u8], rev: u64) -> Run {
+    row.extend(x)
     row.split(x)
-    let bound = std.num.min(row.cells.len() - x, bytes.len())
-    let n: u64 = 0
-    while n < bound {
-        let b = bytes[n]
+    let used: u64 = 0
+    // Keep the ASCII prefix on a single counter with a single bound.
+    let limit = std.num.min(bytes.len(), row.cells.len() - x)
+    while used < limit {
+        let b = bytes[used]
         if b < 32 || b > 126 { break }
-        row.cells[x + n] = Cell { scalar: b.to_u32(), style: pen }
-        n += 1
+        row.cells[x + used] = Cell { scalar: b.to_u32(), style: pen }
+        used += 1
     }
-    if x + n < row.cells.len() && row.cells[x + n].scalar == 0 {
-        row.cells[x + n] = Cell {}
+    let end = x + used
+    while end < row.cells.len() && used < bytes.len() {
+        let b = bytes[used]
+        if b >= 32 && b <= 126 {
+            row.cells[end] = Cell { scalar: b.to_u32(), style: pen }
+            used += 1
+        } else {
+            let cp = narrow_utf8(bytes, used)
+            if cp == 0 { break }
+            row.cells[end] = Cell { scalar: cp, style: pen }
+            used += if b < 0xe0 { 2u64 } else { 3u64 }
+        }
+        end += 1
     }
+    if end < row.written && row.cells[end].scalar == 0 { row.cells[end] = Cell {} }
+    row.written = std.num.max(row.written, end)
     row.changed = rev
-    n
+    Run { used, end }
 }
 
-fn Grid.put_ascii(mut g: Grid, bytes: [u8], rev: u64) -> u64 {
+fn Grid.put_run(mut g: Grid, bytes: [u8], rev: u64) -> u64 {
+    // Validate before touching the cursor. A combining mark at the right
+    // margin must attach to the previous glyph without triggering wrap.
+    if bytes[0] > 126 && narrow_utf8(bytes, 0) == 0 { return 0 }
     if g.cursor.pending {
         g.cursor.x = 0
         g.linefeed(rev)
     }
-    let x = g.cursor.x
     let slot = g.visible(g.cursor.y)
-    let n = g.lines[slot].ascii(x, g.cursor.pen, bytes, rev)
-    g.cursor.x = std.num.min(g.cols - 1, x + n)
-    g.cursor.pending = x + n == g.cols
-    n
+    let run = g.lines[slot].write_run(g.cursor.x, g.cursor.pen, bytes, rev)
+    g.cursor.x = std.num.min(g.cols - 1, run.end)
+    g.cursor.pending = run.end == g.cols
+    run.used
 }

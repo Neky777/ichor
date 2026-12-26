@@ -41,7 +41,7 @@ pub fn Terminal.history_len(t: Terminal) -> u64 { t.screen.lines.len() - t.rows(
 
 pub fn Terminal.cell(t: Terminal, x: u64, y: u64) -> Option<Cell> {
     if x >= t.cols() || y >= t.rows() { return .None }
-    .Some(t.screen.lines[t.screen.visible(y)].cells[x])
+    .Some(t.screen.lines[t.screen.visible(y)].cell(x))
 }
 
 // First attach, buffer switches, resizes and scrolling invalidate row positions.
@@ -136,9 +136,10 @@ pub fn Terminal.feed(mut t: Terminal, data: [u8]) {
     let i: u64 = 0
     while i < data.len() {
         let byte = data[i]
-        if byte >= 32 && byte <= 126 && t.parser.is_ground() && t.modes.wrap && !t.modes.insert {
-            i += t.screen.put_ascii(data[i..], t.rev)
-            continue
+        if ((byte >= 32 && byte <= 126) || (byte >= 0xc2 && byte <= 0xef))
+            && t.parser.is_ground() && t.modes.wrap && !t.modes.insert {
+            let used = t.screen.put_run(data[i..], t.rev)
+            if used > 0 { i += used; continue }
         }
         i += 1
         if byte < 128 && t.parser.remaining != 0 {

@@ -25,9 +25,31 @@ enum Action {
     Csi { final_byte: u8 },
 }
 
-/// True when a run of printable ASCII (0x20..0x7e inclusive) can bypass step.
+/// True when a run of complete printable scalars can bypass step.
 fn Parser.is_ground(p: Parser) -> bool {
     p.mode == .Ground && p.remaining == 0
+}
+
+// Look ahead without changing parser state. Only complete, canonical
+// two- or three-byte scalars of width one are safe inside a row run.
+// Zero leaves the entire sequence to step, including split or malformed UTF-8.
+@inline
+fn narrow_utf8(bytes: [u8], i: u64) -> u32 {
+    let b = bytes[i]
+    if b < 0xc2 || b > 0xef || i + 1 >= bytes.len() { return 0 }
+    let tail = bytes[i + 1]
+    if tail < 0x80 || tail > 0xbf { return 0 }
+    let cp: u32 = 0
+    if b < 0xe0 {
+        cp = (b - 0xc0).to_u32() * 64 + (tail - 0x80).to_u32()
+    } else {
+        if i + 2 >= bytes.len() { return 0 }
+        let last = bytes[i + 2]
+        if last < 0x80 || last > 0xbf { return 0 }
+        cp = (b - 0xe0).to_u32() * 4096 + (tail - 0x80).to_u32() * 64 + (last - 0x80).to_u32()
+        if cp < 0x0800 || (cp >= 0xd800 && cp <= 0xdfff) { return 0 }
+    }
+    if cell_width(cp) == 1 { cp } else { 0 }
 }
 
 // Called only for non-ASCII bytes. Only valid leads can start a new scalar.

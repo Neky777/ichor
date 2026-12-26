@@ -6,11 +6,11 @@ A person watches a build in a terminal. An agent wants the line that just change
 
 This private developer prototype implements a headless core and a small replay executable. Its first intended client is NEKYIA. The standalone graphical terminal and NEKYIA integration are future work.
 
-[Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [Changelog](CHANGELOG.md)
+[Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [Performance](docs/performance.md) · [Changelog](CHANGELOG.md)
 
 ## Try it
 
-Use [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and Make. Keep the compiler together with its bundled standard library. Put the executable on your path or pass its path to Make as `BLOOD=/path/to/blood`. The build also recognizes a local `.work/toolchain/blood`. There are no third-party terminal libraries or runtime model dependencies.
+Use [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and Make. Keep the compiler together with its bundled standard library. Put the executable on your path or pass its path to Make as `BLOOD=/path/to/blood`. The build also recognizes a local `.work/toolchain/blood`. There are no third-party terminal libraries or runtime model dependencies.
 
 ```sh
 make
@@ -62,7 +62,9 @@ make test
 make bench
 ```
 
-The tests and benchmark use Python 3.9+ with the standard library. The PTY test starts a disposable local shell with a fixed command. The benchmark measures end-to-end wall time for 100,000 synthetic colored lines, including process startup, pipe I/O and a final JSON frame. It checks the result and reports the median of three runs after a warmup. It excludes graphics and model execution.
+The tests and benchmark use Python 3.9+ with the standard library. The PTY test starts a disposable local shell with a fixed command. The benchmark checks the final frame after replaying five synthetic streams, including multilingual output and terminal UI redraws.
+
+Run `make compare` for a side-by-side comparison with vt100 0.18.1. This optional target uses Rust and Cargo for the reference adapter. It times both the in-memory core and a complete process replay. See [measurements and reproduction steps](docs/performance.md).
 
 | Code | Role |
 | --- | --- |
