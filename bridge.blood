@@ -63,6 +63,24 @@ pub struct IchorCell {
     flags: u32
 }
 
+// A text reader can ask which visible rows changed without allocating a
+// full cell grid. Read the requested rows at this revision on the same
+// thread, before feeding more bytes. The mask is private to each caller.
+@export("ichor_changes")
+pub fn changed_rows(handle: u64, since: u64, mut view: IchorView, mut dirty: [u8]) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let rev: u64 = 0
+    if dirty.len() >= t.rows() {
+        view = native_view(t.screen, t.cursor_visible(), t.alternate())
+        for y in 0..t.rows() {
+            dirty[y] = if t.changed(y, since) { 1 } else { 0 }
+        }
+        rev = t.revision()
+    }
+    std.hot.box_put(handle, move t)
+    rev
+}
+
 // Every reader keeps its own revision and its own cells. Unchanged rows
 // stay untouched in the caller's buffer, even on a cursor-only update.
 @export("ichor_snapshot")

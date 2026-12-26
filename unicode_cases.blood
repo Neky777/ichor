@@ -1,0 +1,50 @@
+namespace ichor
+
+test "width covers documented combining gaps and rounded symbols" {
+    assert cell_width(0x0D81) == 0
+    assert cell_width(0xFB1E) == 0
+    assert cell_width(0x2DE0) == 0
+    assert cell_width(0x2DFF) == 0
+    assert cell_width(0xA66F) == 0
+    assert cell_width(0xA670) == 0
+    assert cell_width(0xA672) == 0
+    assert cell_width(0xA674) == 0
+    assert cell_width(0xA67D) == 0
+    assert cell_width(0xA69E) == 0
+    assert cell_width(0xA69F) == 0
+    for cp in 0x1F260..=0x1F265 { assert cell_width(cp.to_u32()) == 2 }
+}
+
+test "new combining marks attach without advancing" {
+    let t = Terminal.new(8, 1, 0)
+    t.feed("e\u{0D81}x")
+    assert t.line(0) == Option.Some("e\u{0D81}x") && t.cursor_x() == 2
+    let buf: [u32; 16] = [0; 16]
+    assert t.screen.lines[0].cluster(0, mut buf) == 2 && buf[1] == 0x0D81
+
+    let cyrillic = Terminal.new(8, 1, 0)
+    cyrillic.feed("\u{0430}\u{2DE0}\u{A66F}x")
+    assert cyrillic.line(0) == Option.Some("\u{0430}\u{2DE0}\u{A66F}x")
+    assert cyrillic.cursor_x() == 2
+    assert cyrillic.screen.lines[0].cluster(0, mut buf) == 3
+    assert buf[1] == 0x2DE0 && buf[2] == 0xA66F
+}
+
+test "rounded symbols occupy two cells" {
+    let t = Terminal.new(8, 1, 0)
+    t.feed("\u{1F260}\u{1F265}x")
+    assert t.line(0) == Option.Some("\u{1F260}\u{1F265}x")
+    assert t.cursor_x() == 5
+    assert t.cell(1, 0) == Option.Some(Cell { scalar: 0 })
+    assert t.cell(3, 0) == Option.Some(Cell { scalar: 0 })
+    assert t.cell(4, 0) == Option.Some(Cell { scalar: 120 })
+}
+
+test "width one keeps newly covered combining clusters narrow on reflow" {
+    let t = Terminal.new(1, 2, 0)
+    t.feed("e\u{0D81}")
+    assert t.line(0) == Option.Some("e\u{0D81}")
+    t.resize(4, 2)
+    assert t.line(0) == Option.Some("e\u{0D81}") && t.cursor_x() == 1
+    assert t.cell(1, 0) == Option.Some(Cell {})
+}

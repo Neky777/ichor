@@ -1,0 +1,178 @@
+namespace ichor
+
+// Fixed-size history of explicit OSC 133 markers. Events are encoded exactly
+// like ichor_command_mark. Reads never consume; the sequence survives RIS.
+const COMMAND_EVENT_CAP: u64 = 32
+
+struct CommandEvents {
+    marks: [u32; 32] = [0; 32]
+    latest: u64 = 0
+}
+
+fn CommandEvents.push(mut events: CommandEvents, mark: u32) {
+    events.latest += 1
+    events.marks[(events.latest - 1) % COMMAND_EVENT_CAP] = mark
+}
+
+// Write the newest count events in ascending sequence order. A small output
+// buffer therefore receives the latest events rather than the oldest ones.
+fn CommandEvents.read(events: CommandEvents, after: u64, mut out: [u32]) -> u64 {
+    let latest = events.latest
+    if latest == 0 { return 0 }
+    let since = if after > latest { 0 } else { after }
+    let pending = latest - since
+    let count = std.num.min(std.num.min(out.len(), COMMAND_EVENT_CAP), pending)
+    let first = latest - count + 1
+    for i in 0..count {
+        let seq = first + i
+        out[i] = events.marks[(seq - 1) % COMMAND_EVENT_CAP]
+    }
+    latest
+}
+
+@export("ichor_command_events")
+pub fn read_command_events(handle: u64, after: u64, mut out: [u32]) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let latest = t.command_events.read(after, mut out)
+    std.hot.box_put(handle, move t)
+    latest
+}
+
+test "command events record explicit markers and encoded exit status" {
+    let h = create(40, 4, 0)
+    let out: [u32; 32] = [0; 32]
+    assert read_command_events(h, 0, mut out) == 0
+    assert feed_input(h, "plain text") != 0
+    assert read_command_events(h, 0, mut out) == 0
+    assert feed_input(h, "\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;42\x07") != 0
+    assert command_mark(h) == (((42 + 1) << 8) | 4)
+    assert read_command_events(h, 0, mut out) == 4
+    assert out[0] == 1 && out[1] == 2 && out[2] == 3 && out[3] == (((42 + 1) << 8) | 4)
+    // Repeated reads neither consume nor duplicate events.
+    assert read_command_events(h, 0, mut out) == 4
+    assert out[0] == 1 && out[1] == 2 && out[2] == 3 && out[3] == (((42 + 1) << 8) | 4)
+    assert read_command_events(h, 3, mut out) == 4 && out[0] == (((42 + 1) << 8) | 4)
+    assert feed_input(h, "\x1b]133;D;255\x07\x1b]133;D;1\x07") != 0
+    let before_d = command_mark(h)
+    assert feed_input(h, "\x1b]133;D;255\x07") != 0
+    assert command_mark(h) == before_d
+    assert read_command_events(h, 0, mut out) == 4
+    assert feed_input(h, "\x1b]133;C\x07\x1b]133;D;255\x07") != 0
+    assert command_mark(h) == (((255 + 1) << 8) | 4)
+    assert read_command_events(h, 0, mut out) == 6
+    assert out[4] == 3 && out[5] == (((255 + 1) << 8) | 4)
+    assert feed_input(h, "\x1b]133;D;256\x07\x1b]133;D;1200\x07") != 0
+    assert feed_input(h, "\x1b]133;C\x07") != 0
+    assert feed_input(h, "\x1b]133;D;256\x07") != 0
+    assert command_mark(h) == 4
+    assert read_command_events(h, 0, mut out) == 8 && out[7] == 4
+    assert feed_input(h, "\x1b]133;A\x07") != 0
+    assert read_command_events(h, 0, mut out) == 9
+    assert out[8] == 1
+    assert destroy(h) == 1
+    assert read_command_events(h, 0, mut out) == 0
+}
+
+test "command events ignore bare D malformed and unsupported sequences" {
+    let h = create(40, 4, 0)
+    let out: [u32; 32] = [0; 32]
+    assert feed_input(h, "\x1b]133;D;7\x07\x1b]133;D\x07\x1b]133;\x07\x1b]133;X\x07") != 0
+    assert feed_input(h, "\x1b]133;Afoo\x07\x1b]133;7\x07\x1b]52;c;x\x07\x1b]133;C\x07") != 0
+    assert read_command_events(h, 0, mut out) == 1 && out[0] == 3
+    // A D after another marker is bare, including one after a fresh prompt.
+    assert feed_input(h, "\x1b]133;A\x07\x1b]133;D;9\x07") != 0
+    assert read_command_events(h, 0, mut out) == 2 && out[1] == 1
+    assert feed_input(h, "\x1b]133;A\x07\x1b]133;B\x07\x1b]133;D;0\x07") != 0
+    assert read_command_events(h, 0, mut out) == 4
+    assert out[0] == 3 && out[1] == 1 && out[2] == 1 && out[3] == 2
+    assert command_mark(h) == 2
+    assert destroy(h) == 1
+}
+
+test "command events stay bounded, wrap in ascending order and keep independent readers" {
+    let h = create(40, 4, 0)
+    let out: [u32; 40] = [0; 40]
+    // Ten A/B/C/D cycles give forty events, wrapping the 32-slot ring.
+    let ends = [
+        "\x1b]133;D;0\x07", "\x1b]133;D;1\x07", "\x1b]133;D;2\x07", "\x1b]133;D;3\x07", "\x1b]133;D;4\x07",
+        "\x1b]133;D;5\x07", "\x1b]133;D;6\x07", "\x1b]133;D;7\x07", "\x1b]133;D;8\x07", "\x1b]133;D;9\x07"
+    ]
+    for i in 0..10 {
+        assert feed_input(h, "\x1b]133;A\x07") != 0
+        assert feed_input(h, "\x1b]133;B\x07") != 0
+        assert feed_input(h, "\x1b]133;C\x07") != 0
+        assert feed_input(h, ends[i]) != 0
+        assert command_mark(h) == (((i.to_u32() + 1) << 8) | 4)
+    }
+    assert read_command_events(h, 0, mut out) == 40
+    assert out[0] == ((2 << 8) | 1) // sequence 9
+    assert out[1] == ((2 << 8) | 2) // sequence 10
+    assert out[2] == 3 // sequence 11
+    assert out[3] == ((3 << 8) | 4) // sequence 12
+    for i in 0..32 {
+        let seq = i + 9
+        let cycle = (seq - 1) / 4
+        let phase = (seq - 1) % 4
+        let expected = if phase == 2 { 3 } else if phase == 3 { ((cycle.to_u32() + 1) << 8) | 4 } else {
+            let base = cycle.to_u32() << 8
+            if phase == 0 { base | 1 } else { base | 2 }
+        }
+        assert out[i] == expected
+    }
+    // A smaller output buffer receives the newest events, not the oldest.
+    let small: [u32; 10] = [0; 10]
+    assert read_command_events(h, 0, mut small) == 40
+    for i in 0..10 {
+        let seq = i + 31
+        let cycle = (seq - 1) / 4
+        let phase = (seq - 1) % 4
+        let expected = if phase == 2 { 3 } else if phase == 3 { ((cycle.to_u32() + 1) << 8) | 4 } else {
+            let base = cycle.to_u32() << 8
+            if phase == 0 { base | 1 } else { base | 2 }
+        }
+        assert small[i] == expected
+    }
+    // Two readers with different cursors do not affect one another.
+    let first: [u32; 32] = [0; 32]
+    let second: [u32; 32] = [0; 32]
+    assert read_command_events(h, 8, mut first) == 40 && first[0] == ((2 << 8) | 1)
+    assert read_command_events(h, 39, mut second) == 40
+    assert second[0] == ((10 << 8) | 4)
+    assert read_command_events(h, 39, mut second) == 40
+    assert second[0] == ((10 << 8) | 4)
+    assert read_command_events(h, 40, mut second) == 40
+    assert read_command_events(h, 99, mut second) == 40
+    assert second[0] == ((2 << 8) | 1)
+    assert read_command_events(h, 8, mut first) == 40 && first[0] == ((2 << 8) | 1)
+    assert destroy(h) == 1
+}
+
+test "fragmented OSC 133 markers yield one event across feeds and terminators" {
+    let h = create(40, 4, 0)
+    let out: [u32; 32] = [0; 32]
+    let raw = std.bytes.of_str("echo ok\x1b]133;A\x07\x1b]133;B\x1b\\\x1b]133;C;\x07\x1b]133;D;7\x1b\\")
+    for i in 0..raw.len() { assert feed_input(h, raw[i..(i + 1)]) != 0 }
+    assert read_command_events(h, 0, mut out) == 4
+    assert out[0] == 1 && out[1] == 2 && out[2] == 3 && out[3] == (((7 + 1) << 8) | 4)
+    assert command_mark(h) == (((7 + 1) << 8) | 4)
+    assert feed_input(h, "x") != 0
+    assert read_command_events(h, 0, mut out) == 4
+    assert destroy(h) == 1
+}
+
+test "RIS resets the mark but preserves the event sequence and history" {
+    let h = create(40, 4, 0)
+    let out: [u32; 32] = [0; 32]
+    assert feed_input(h, "\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;5\x07") != 0
+    assert read_command_events(h, 0, mut out) == 4
+    assert feed_input(h, "\x1bc") != 0
+    assert command_mark(h) == 0
+    assert read_command_events(h, 0, mut out) == 4
+    assert out[0] == 1 && out[3] == (((5 + 1) << 8) | 4)
+    assert feed_input(h, "\x1b]133;A\x07") != 0
+    assert command_mark(h) == 1
+    assert read_command_events(h, 4, mut out) == 5 && out[0] == 1
+    assert read_command_events(h, 0, mut out) == 5
+    assert out[4] == 1 && out[0] == 1 && out[3] == (((5 + 1) << 8) | 4)
+    assert destroy(h) == 1
+}

@@ -15,6 +15,7 @@ pub struct Terminal {
     priv input: u32 = 0
     priv title: Title = Title {}
     priv command_mark: u32 = 0
+    priv command_events: CommandEvents = CommandEvents {}
     priv links: Links = Links {}
     priv replies: Replies = Replies {}
     priv bracketed: bool = false
@@ -69,8 +70,10 @@ priv fn Terminal.reset(mut t: Terminal) {
     let rows = t.rows()
     let limit = t.history_limit
     let replies = move t.replies
+    let events = move t.command_events
     t = Terminal.new(cols, rows, limit)
     t.replies = move replies
+    t.command_events = move events
     t.rev = rev
     t.screen.scrolled = rev
     t.screen_generation = rev

@@ -78,7 +78,9 @@ fn Title.drain(mut title: Title, mut bytes: [u8]) -> u64 {
 fn Terminal.complete_osc(mut t: Terminal, bel: bool) {
     let code = t.parser.osc.code
     if code == 133 {
-        t.command_mark = shell_mark(t.command_mark, t.parser.osc.data.view_of())
+        let update = shell_update(t.command_mark, t.parser.osc.data.view_of())
+        t.command_mark = update.mark
+        if update.accepted { t.command_events.push(update.mark) }
     } else if code == 8 {
         t.screen.link = t.links.add(t.parser.osc.data.view_of())
     } else if code == 0 || code == 2 {

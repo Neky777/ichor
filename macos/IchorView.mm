@@ -3,6 +3,9 @@
 #import "MetalGrid.h"
 #import <MetalKit/MetalKit.h>
 #import <Carbon/Carbon.h>
+#include <memory>
+#include "Find.hpp"
+#import "FindPanel.h"
 #include "Handoff.hpp"
 #include "KeyEncoding.hpp"
 
@@ -11,14 +14,26 @@ static NSUInteger users;
 @interface IchorView () <MTKViewDelegate>
 @end
 
+@interface IchorFrameClock : NSObject
+@property(nonatomic,weak) IchorView *owner;
+@end
+@interface IchorView (Frames)
+- (void)tick:(CADisplayLink *)clock;
+@end
+@implementation IchorFrameClock
+- (void)tick:(CADisplayLink *)clock { [self.owner tick:clock]; }
+@end
+
 @implementation IchorView {
+    CADisplayLink *_clock;
+    BOOL _dirty;
     MTKView *_canvas;
     MetalGrid *_grid;
     NSFont *_baseFont;
     CGSize _cellSize;
     ichor::Viewport _port;
     BOOL _registered, _drawPending;
-    unsigned _inFlight;
+    unsigned _inFlight, _retries;
     CFTimeInterval _echoUntil, _lastImmediate;
     CGFloat _remainder;
     uint32_t _modes;
@@ -27,6 +42,16 @@ static NSUInteger users;
     CALayer *_rail;
     NSTextField *_composition;
     NSRange _markedSelection;
+    IchorFindPanel *_findPanel;
+    CAShapeLayer *_findCurrent, *_findOthers;
+    std::unique_ptr<ichor::Find> _find;
+    std::optional<int64_t> _lastMatch;
+    uint64_t _lastGeneration;
+    uint32_t _lastColumns, _lastRows;
+    NSString *_findQuery;
+    int64_t _findTop;
+    int _findSteps;
+    BOOL _findExact, _findScheduled, _findDirty, _findBusy, _findReveal, _findBelow;
 }
 
 - (instancetype)initWithColumns:(NSUInteger)cols rows:(NSUInteger)rows history:(NSUInteger)history {
@@ -74,8 +99,10 @@ static NSUInteger users;
     _canvas.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
     _canvas.autoResizeDrawable = NO;
     _canvas.paused = YES;
+    // Keep the newest grid in memory, not in an extra queued drawable.
+    ((CAMetalLayer *)_canvas.layer).maximumDrawableCount = 2;
     _canvas.preferredFramesPerSecond = self.window.screen.maximumFramesPerSecond ?: NSScreen.mainScreen.maximumFramesPerSecond ?: 60;
-    _canvas.enableSetNeedsDisplay = YES;
+    _canvas.enableSetNeedsDisplay = NO;
     _canvas.delegate = self;
     [self addSubview:_canvas];
     [_rail removeFromSuperlayer];
@@ -84,6 +111,7 @@ static NSUInteger users;
 }
 
 - (void)dealloc {
+    [_clock invalidate];
     _canvas.delegate = nil;
     if (_port.handle) ichor_destroy(_port.handle);
     if (_registered && --users == 0) blood_thread_leave();
@@ -94,6 +122,11 @@ static NSUInteger users;
 // The embedding control routes clicks, links, wheel events and drops.
 - (NSView *)hitTest:(NSPoint)point { return !self.inputTarget && [super hitTest:point] ? self : nil; }
 - (BOOL)hasScrollback { return !_port.state.alternate && _port.state.history_rows != 0; }
+- (void)viewDidHide { [self dismissFind:NO]; [super viewDidHide]; }
+- (void)viewWillMoveToWindow:(NSWindow *)window {
+    if (window != self.window) [self dismissFind:NO];
+    [super viewWillMoveToWindow:window];
+}
 - (void)viewDidUnhide { [super viewDidUnhide]; [self invalidateFrame]; }
 - (void)resetCursorRects { [self addCursorRect:self.bounds cursor:NSCursor.IBeamCursor]; }
 - (NSUInteger)historyOffset { return _port.offset; }
@@ -109,6 +142,7 @@ static NSUInteger users;
         frame.size.height = MIN(frame.size.height, _canvas.drawableSize.height / scale);
     }
     _canvas.frame = frame;
+    if (_findPanel) [self drawFind];
     [self invalidateFrame];
 }
 - (void)viewDidChangeBackingProperties {
@@ -116,12 +150,39 @@ static NSUInteger users;
     if (_grid && _port.cols && ![self setColumns:_port.cols rows:_port.rows]) [self failed];
 }
 - (void)failed { if (self.renderFailed) self.renderFailed(); }
+// The link follows the pane across screens. One empty tick puts it to
+// sleep. The weak proxy lets an idle pane and its Metal resources go away.
+- (void)scheduleFrame {
+    if (!(self.window.occlusionState & NSWindowOcclusionStateVisible)) return;
+    if (!_clock) {
+        IchorFrameClock *target = [IchorFrameClock new];
+        target.owner = self;
+        _clock = [self displayLinkWithTarget:target selector:@selector(tick:)];
+        const float hz = self.window.screen.maximumFramesPerSecond ?: 60;
+        _canvas.preferredFramesPerSecond = (NSInteger)hz;
+        _clock.preferredFrameRateRange = CAFrameRateRangeMake(hz,hz,hz);
+        [_clock addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+    if (_dirty) return;
+    _dirty = YES;
+    if (_clock.paused) _clock.paused = NO;
+}
+- (void)tick:(CADisplayLink *)clock {
+    if (!_dirty || self.isHiddenOrHasHiddenAncestor ||
+        !(self.window.occlusionState & NSWindowOcclusionStateVisible)) {
+        clock.paused = YES;
+        _dirty = NO;
+        return;
+    }
+    _dirty = NO;
+    [_canvas draw];
+}
 - (void)invalidateFrame {
     if (!_canvas || !_port.rows || self.isHiddenOrHasHiddenAncestor) return;
     // The usual case stays on the live screen. Don't start a layer
     // transaction or touch the scroll indicator for every PTY packet.
     if (!_port.offset && _rail.hidden) {
-        [_canvas setNeedsDisplay:YES];
+        [self scheduleFrame];
         return;
     }
     [CATransaction begin];
@@ -134,7 +195,7 @@ static NSUInteger users;
         _rail.frame = CGRectMake(self.bounds.size.width - 4, pos, 3, len);
     }
     [CATransaction commit];
-    [_canvas setNeedsDisplay:YES];
+    [self scheduleFrame];
 }
 - (BOOL)setColumns:(NSUInteger)cols rows:(NSUInteger)rows {
     if (!cols || !rows || cols > 1024 || rows > 512) return NO;
@@ -146,6 +207,7 @@ static NSUInteger users;
         if (![_grid resizeWidth:size.width height:size.height scale:scale]) return NO;
     } else if (!ichor_resize(_port.handle, (uint32_t)cols, (uint32_t)rows)) { return NO; }
     if (!_port.sync((uint32_t)cols, (uint32_t)rows)) return NO;
+    if (_find && !_find->compatible(_port)) [self refreshFind];
     if (_canvas && !CGSizeEqualToSize(_canvas.drawableSize, size)) {
         _canvas.drawableSize = size;
         self.needsLayout = YES;
@@ -156,12 +218,23 @@ static NSUInteger users;
 
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {}
 - (void)drawInMTKView:(MTKView *)view {
-    if (!_port.rows || self.isHiddenOrHasHiddenAncestor) return;
+    if (!_port.rows || self.isHiddenOrHasHiddenAncestor || NSIsEmptyRect(view.bounds) ||
+        !(self.window.occlusionState & NSWindowOcclusionStateVisible)) return;
     // Keep AppKit responsive even when the GPU falls behind. The next
     // completion schedules one redraw of the newest grid, with no lost bytes.
     if (_inFlight >= 2) { _drawPending = YES; return; }
     id<CAMetalDrawable> drawable = view.currentDrawable;
-    if (!drawable) return;
+    if (!drawable) {
+        // A drawable can be temporarily unavailable during a resize.
+        // Retry the final update even when the PTY has gone quiet.
+        if (++_retries <= 3) [self scheduleFrame];
+        else { _retries = 0; [self failed]; }
+        return;
+    }
+    _dirty = NO;
+    _retries = 0;
+    _drawPending = NO;
+    if (_findPanel && _findTop != _port.top()) [self drawFind];
     if (self.nextPresentation) {
         void (^presented)(NSTimeInterval) = self.nextPresentation;
         self.nextPresentation = nil;
@@ -187,21 +260,37 @@ static NSUInteger users;
                 view.firstFrame = nil;
                 ready();
             }
-            if (view->_drawPending) { view->_drawPending = NO; [view invalidateFrame]; }
+            if (view->_drawPending) { view->_drawPending = NO; [view->_canvas draw]; }
         });
     }] != nil;
     if (!submitted) { --_inFlight; [self failed]; }
 }
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
+    [self resetFrameClock];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center removeObserver:self name:NSWindowDidBecomeKeyNotification object:nil];
     [center removeObserver:self name:NSWindowDidResignKeyNotification object:nil];
+    [center removeObserver:self name:NSWindowDidChangeOcclusionStateNotification object:nil];
+    [center removeObserver:self name:NSWindowDidChangeScreenNotification object:nil];
     if (self.window) {
+        for (NSNotificationName name in @[NSWindowDidChangeOcclusionStateNotification, NSWindowDidChangeScreenNotification])
+            [center addObserver:self selector:@selector(windowChanged:) name:name object:self.window];
         for (NSNotificationName name in @[NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification])
             [center addObserver:self selector:@selector(focusChanged:) name:name object:self.window];
     }
     [self updateFocus];
+    [self invalidateFrame];
+}
+- (void)resetFrameClock {
+    [_clock invalidate];
+    _clock = nil;
+    _dirty = NO;
+    _retries = 0;
+}
+- (void)windowChanged:(NSNotification *)note {
+    if ([note.name isEqual:NSWindowDidChangeScreenNotification]) [self resetFrameClock];
+    [self invalidateFrame];
 }
 - (void)focusChanged:(NSNotification *)note { [self updateFocus]; }
 - (void)updateFocus {
@@ -224,6 +313,7 @@ static NSUInteger users;
 - (BOOL)feed:(NSData *)data {
     if (!data.length) return YES;
     if (!ichor_feed(_port.handle, (const uint8_t *)data.bytes, data.length) || !_port.sync(_port.cols, _port.rows)) return NO;
+    if (_findPanel) [self refreshFind];
     _modes = ichor_input_modes(_port.handle);
     uint8_t buf[4096];
     auto count = ichor_drain_replies(_port.handle, buf, sizeof buf);
@@ -233,13 +323,13 @@ static NSUInteger users;
         NSString *value = [[NSString alloc] initWithBytes:buf length:count encoding:NSUTF8StringEncoding];
         if (value) self.titleChanged(value);
     }
-    // Only the first packet after local typing needs the low-latency path.
-    // Streamed builds and redraw bursts remain coalesced by AppKit.
+    // An idle pane can submit immediately after typing. During a burst
+    // the next display tick picks up both the stream and any echoed key.
     if (_echoUntil) {
         const auto now = CACurrentMediaTime();
         const bool recent = now < _echoUntil;
-        _echoUntil = 0;
-        if (recent && !_inFlight && !_port.offset && _canvas && self.window &&
+        if (!recent) _echoUntil = 0;
+        if (recent && _clock.paused && _inFlight < 2 && !_port.offset && _canvas && self.window &&
             !self.isHiddenOrHasHiddenAncestor && (self.window.occlusionState & NSWindowOcclusionStateVisible) &&
             now - _lastImmediate >= 1. / MAX(1, _canvas.preferredFramesPerSecond)) {
             _lastImmediate = now;
@@ -249,6 +339,190 @@ static NSUInteger users;
     }
     [self invalidateFrame];
     return YES;
+}
+
+// Find never borrows the selection or moves the terminal cursor. Only the
+// reader offset changes, and Escape returns to the pre-search reading point.
+- (void)positionFind {
+    if (!_findPanel || !self.window) return;
+    NSRect area = [self.window convertRectToScreen:[self convertRect:self.visibleRect toView:nil]];
+    CGFloat width = std::clamp(area.size.width - 16, 204., 316.);
+    NSRect frame = NSMakeRect(NSMaxX(area) - width - 8, NSMaxY(area) - 42, width, 34);
+    if (_findCurrent.path && area.size.height > 90) {
+        NSRect hit = [self.window convertRectToScreen:[self convertRect:CGPathGetBoundingBox(_findCurrent.path) toView:nil]];
+        if (NSIntersectsRect(hit, frame)) _findBelow = YES;
+        else if (NSIntersectsRect(hit, NSMakeRect(frame.origin.x, NSMinY(area) + 8, width, 34))) _findBelow = NO;
+    }
+    // Keep the field still while the query is being refined.
+    if (_findBelow && area.size.height > 90) frame.origin.y = NSMinY(area) + 8;
+    frame = [_findPanel constrainFrameRect:frame toScreen:self.window.screen];
+    if (!NSEqualRects(frame, _findPanel.frame)) [_findPanel setFrame:frame display:YES];
+    [_findPanel layoutField];
+}
+- (void)drawFind {
+    if (!_findPanel) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _findTop = _port.top();
+    _findCurrent.frame = _findOthers.frame = self.bounds;
+    _findCurrent.contentsScale = _findOthers.contentsScale = self.window.backingScaleFactor ?: 1;
+    CGMutablePathRef active = CGPathCreateMutable(), other = CGPathCreateMutable();
+    if (_find && !_findBusy && !_find->hits.empty()) {
+        const auto &hits = _find->hits;
+        const int64_t first = _port.top() * _port.cols, last = first + _port.cols * _port.rows;
+        const auto frame = _canvas.frame;
+        const CGFloat w = frame.size.width / _port.cols, h = frame.size.height / _port.rows;
+        const auto limit = hits.starts.before(last);
+        for (auto i = hits.ends.before(first); i < limit; ++i) {
+            const auto hit = hits[i];
+            auto path = i == _find->current ? active : other;
+            auto pos = std::max(first, hit.start) - first, end = std::min(last, hit.end) - first;
+            while (pos < end) {
+                const auto x = pos % _port.cols, y = pos / _port.cols;
+                const auto n = std::min(end - pos, _port.cols - x);
+                auto drawn = n;
+                if (pos + n < end) {
+                    // A wide glyph wrapping at the right edge may leave
+                    // one unused cell at the end of the preceding row.
+                    auto wrap = ichor_wrap_columns(_port.handle, _port.ordinal(_port.top() + y), 0);
+                    if (wrap) drawn = std::min<int64_t>(n, wrap - 1 - x);
+                }
+                if (drawn > 0) {
+                    CGRect box = CGRectMake(frame.origin.x + x*w, frame.origin.y + y*h, drawn*w, h);
+                    CGPathAddRect(path, nullptr, CGRectInset(box, MIN(0.5, w/4), MIN(0.5, h/4)));
+                }
+                pos += n;
+            }
+        }
+    }
+    _findCurrent.path = CGPathIsEmpty(active) ? nil : active;
+    _findOthers.path = CGPathIsEmpty(other) ? nil : other;
+    CGPathRelease(active);
+    CGPathRelease(other);
+    [CATransaction commit];
+    [self positionFind];
+}
+- (void)scheduleFind:(NSTimeInterval)delay {
+    if (_findScheduled) return;
+    _findScheduled = YES;
+    __weak IchorView *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        IchorView *view = weakSelf;
+        if (!view) return;
+        view->_findScheduled = NO;
+        [view runFind];
+    });
+}
+- (void)runFind {
+    if (!_find || !_find->active() || (!_findDirty && !_findBusy && !_findSteps)) return;
+    if (_findDirty) {
+        _find->changed(_port);
+        _findDirty = NO;
+        _findBusy = YES;
+    }
+    // Never move a Blood handle to a worker thread. Yield to input, PTY
+    // drains and frame submissions between short batches of history rows.
+    if (_findBusy) {
+        const auto deadline = CACurrentMediaTime() + 0.003;
+        while (!_find->scan(_port, 16)) {
+            if (CACurrentMediaTime() >= deadline) { [self scheduleFind:0.001]; return; }
+        }
+        _findBusy = NO;
+    }
+    _find->choose(_port, _findSteps, _findReveal || _findSteps);
+    _findReveal = NO;
+    _findSteps = 0;
+    size_t n = _find->hits.size();
+    _findPanel.counter.stringValue = n ? [NSString stringWithFormat:@"%zu/%zu", _find->current + 1, n] : @"0";
+    [self drawFind];
+    [self invalidateFrame];
+}
+- (void)refreshFind {
+    if (!_find || !_find->active()) return;
+    if (!_find->compatible(_port)) {
+        // Invalidate immediately, even if a live resize returns to the old
+        // dimensions before the next coalesced search.
+        _find->changed(_port);
+        _findDirty = NO;
+        _findReveal = _findBusy = YES;
+        [self drawFind];
+    } else _findDirty = YES;
+    [self scheduleFind:0.10];
+}
+- (void)searchFor:(NSString *)query exact:(BOOL)exact {
+    if (_find && _find->active()) _find->restore(_port);
+    _findQuery = [query copy];
+    _findExact = exact;
+    _find = std::make_unique<ichor::Find>();
+    _find->begin(_port, query, exact);
+    _findSteps = 0;
+    _findDirty = NO;
+    _findBusy = _findReveal = _find->active();
+    _findPanel.counter.stringValue = _findBusy ? @"…" : @"";
+    [self drawFind];
+    [self invalidateFrame];
+    if (_findBusy) [self scheduleFind:0.045];
+}
+- (void)stepFind:(int)delta {
+    if (!_find || !_find->active()) { [_findPanel.field selectText:nil]; return; }
+    _findSteps += delta;
+    [self runFind];
+}
+- (void)dismissFind:(BOOL)restore {
+    if (!_findPanel) return;
+    IchorFindPanel *panel = _findPanel;
+    _findPanel = nil;
+    panel.dismiss = nil;
+    _lastMatch.reset();
+    if (_find && _find->active() && _find->compatible(_port)) {
+        if (!_findBusy) _lastMatch = _find->cursor;
+        _lastGeneration = _port.state.generation;
+        _lastColumns = _port.cols;
+        _lastRows = _port.rows;
+        if (restore) _find->restore(_port);
+    }
+    _find.reset();
+    [_findOthers removeFromSuperlayer];
+    [_findCurrent removeFromSuperlayer];
+    _findOthers = _findCurrent = nil;
+    [panel.parentWindow removeChildWindow:panel];
+    [panel orderOut:nil];
+    if (restore && self.window && !self.isHiddenOrHasHiddenAncestor) {
+        [self.window makeKeyWindow];
+        [self.window makeFirstResponder:self.inputTarget ?: self];
+    }
+    [self invalidateFrame];
+}
+- (void)performFindAction:(NSInteger)action russian:(BOOL)ru {
+    if (action == NSTextFinderActionHideFindInterface) { [self dismissFind:YES]; return; }
+    if (action != NSTextFinderActionShowFindInterface && action != NSTextFinderActionNextMatch &&
+        action != NSTextFinderActionPreviousMatch && action != NSTextFinderActionSetSearchString) return;
+    if (!self.window || self.isHiddenOrHasHiddenAncestor) return;
+    if (_findPanel) { [_findPanel findAction:action]; return; }
+    if (action == NSTextFinderActionSetSearchString && self.hasSelection) _findQuery = self.selectedText;
+    _findBelow = NO;
+    _findPanel = [[IchorFindPanel alloc] initWithRussian:ru matchCase:_findExact];
+    __weak IchorView *weakSelf = self;
+    _findPanel.search = ^(NSString *q, BOOL exact) { [weakSelf searchFor:q exact:exact]; };
+    _findPanel.step = ^(int delta) { [weakSelf stepFind:delta]; };
+    _findPanel.dismiss = ^(BOOL restore) { [weakSelf dismissFind:restore]; };
+    _findOthers = [CAShapeLayer layer];
+    _findOthers.fillColor = [NSColor colorWithWhite:1 alpha:0.16].CGColor;
+    _findCurrent = [CAShapeLayer layer];
+    _findCurrent.fillColor = [NSColor colorWithWhite:1 alpha:0.28].CGColor;
+    _findCurrent.strokeColor = [NSColor colorWithWhite:1 alpha:0.9].CGColor;
+    [self.layer addSublayer:_findOthers];
+    [self.layer addSublayer:_findCurrent];
+    _findPanel.field.stringValue = _findQuery ?: @"";
+    [self searchFor:_findPanel.field.stringValue exact:_findExact];
+    [self.window addChildWindow:_findPanel ordered:NSWindowAbove];
+    [_findPanel makeKeyAndOrderFront:nil];
+    [_findPanel.field selectText:nil];
+    if (action == NSTextFinderActionNextMatch || action == NSTextFinderActionPreviousMatch) {
+        if (_find && _lastGeneration == _port.state.generation && _lastColumns == _port.cols && _lastRows == _port.rows)
+            _find->cursor = _lastMatch;
+        [self stepFind:action == NSTextFinderActionNextMatch ? 1 : -1];
+    }
 }
 
 - (NSData *)checkpoint {
@@ -461,7 +735,27 @@ static NSUInteger users;
     NSView *target = self.inputTarget;
     if (target) [NSApp sendAction:action to:target from:self];
 }
+- (BOOL)handleFindKey:(NSEvent *)event russian:(BOOL)ru {
+    // Only the focused pane may claim the shortcut, even in a host with
+    // multiple terminals and editors sharing a window.
+    if (!self.window.isKeyWindow || self.window.firstResponder != (self.inputTarget ?: self)) return NO;
+    const auto flags = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift |
+                                               NSEventModifierFlagOption | NSEventModifierFlagControl);
+    if (event.keyCode == kVK_ANSI_F && flags == NSEventModifierFlagCommand) {
+        [self performFindAction:NSTextFinderActionShowFindInterface russian:ru];
+        return YES;
+    }
+    if (event.keyCode == kVK_ANSI_G &&
+        (flags == NSEventModifierFlagCommand || flags == (NSEventModifierFlagCommand | NSEventModifierFlagShift))) {
+        [self performFindAction:(flags & NSEventModifierFlagShift) ? NSTextFinderActionPreviousMatch :
+            NSTextFinderActionNextMatch russian:ru];
+        return YES;
+    }
+    return NO;
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (!self.inputTarget && [self handleFindKey:event russian:[NSLocale.preferredLanguages.firstObject hasPrefix:@"ru"]])
+        return YES;
     if (!self.inputTarget && self.window.firstResponder == self &&
         (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
                                 NSEventModifierFlagOption | NSEventModifierFlagShift)) == NSEventModifierFlagCommand) {

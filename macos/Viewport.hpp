@@ -59,6 +59,13 @@ struct Viewport {
     void scroll(int amount) {
         offset = uint32_t(std::clamp<int64_t>(int64_t(offset) + amount, 0, state.history_rows));
     }
+    void scrollTo(int64_t line) {
+        offset = uint32_t(std::clamp<int64_t>(int64_t(state.archived) - line, 0, state.history_rows));
+    }
+    void reveal(int64_t start, int64_t end) {
+        if (start >= top() && end < top() + rows) return;
+        scrollTo(start - std::max<int64_t>(0, (rows - (end - start + 1)) / 2));
+    }
     void follow() { offset = 0; anchored = selecting = false; }
     void all() {
         if (!cols || !rows) return;

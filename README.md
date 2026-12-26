@@ -4,9 +4,9 @@
 
 A person watches a build in a terminal. An agent wants the line that just changed. ICHOR gives both consumers a view of the same screen, even when no window is open.
 
-The **0.4 developer build** includes a headless core, a C library, an interactive Metal terminal and a reusable macOS view. [NEKYIA Alpha 17](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) uses ICHOR for local, worker and Linux-backed panes. New holders maintain the screen when detached. A pane can switch to SwiftTerm on the same live PTY.
+The **0.5 developer build** includes a headless core, a C library, an interactive Metal terminal and a reusable macOS view. [NEKYIA Alpha 21](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) uses ICHOR for local, worker and Linux-backed panes. New holders maintain the screen when detached. A pane can switch to SwiftTerm on the same live PTY.
 
-[0.4 interaction and measurements](docs/alpha17.md) · [Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [0.3 interaction and measurements](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 baseline](docs/performance.md) · [Changelog](CHANGELOG.md)
+[0.5 display, search and worker reads](docs/alpha21.md) · [Parser ownership](docs/ownership.md) · [0.4 interaction and measurements](docs/alpha17.md) · [Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [0.3 interaction and measurements](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 baseline](docs/performance.md) · [Changelog](CHANGELOG.md)
 
 ## Try it
 
@@ -55,7 +55,7 @@ make metal
 build/ichor-metal --shell
 ```
 
-This opens a new interactive `$SHELL` on its own PTY. Type `exit` to close it. Drag to select, double-click a path or triple-click a logical line. Scroll back while a build runs and press ⌘↓ to return to live output. Use ⌘C and ⌘V for copy and paste. Closing the window closes this PTY. See [controls and limits](docs/interaction.md).
+This opens a new interactive `$SHELL` on its own PTY. Type `exit` to close it. Drag to select, double-click a path or triple-click a logical line. Scroll back while a build runs and press ⌘↓ to return to live output. Use ⌘C and ⌘V for copy and paste. Search retained text with ⌘F. Move between results with ⌘G and ⇧⌘G. Closing the window closes this PTY. See [controls and limits](docs/interaction.md).
 
 `make lab` renders the archived [0.2 benchmark results](docs/lab.md) through the terminal and Metal to `build/lab.png`. Use `build/ichor-metal --png frame.png < replay.ansi` for your own 120 × 32 frame.
 
@@ -63,10 +63,10 @@ This opens a new interactive `$SHELL` on its own PTY. Type `exit` to close it. D
 
 ## What works
 
-- A streaming UTF-8 decoder and VT parser with bounded parameters. Partial sequences survive fragmented reads. Unsupported control strings are discarded. OSC 133 can supply command and exit hints.
+- A streaming UTF-8 decoder and VT parser with bounded parameters. Partial sequences survive fragmented reads. Unsupported control strings are discarded. An independent 32-event window preserves explicit OSC 133 command and exit hints.
 - A primary grid and an independent alternate screen for modes 47, 1047 and 1049. The grid supports cursor positioning, delayed wrap, scroll margins, insertion, deletion, erasure and a bounded history ring.
 - Default, standard, bright, indexed and RGB colors. Cells retain style information separately from the text snapshot.
-- Text, JSON snapshots, newline-delimited updates and a local request loop. Two readers can keep independent revisions.
+- Text, JSON snapshots, newline-delimited updates and a local request loop. Readers keep independent revisions. The C interface can request a row mask before fetching just the changed rows of interest.
 - Logical reflow for the primary grid and history. The alternate screen retains physical coordinates. Copy joins continuations across soft wraps.
 
 ## Development

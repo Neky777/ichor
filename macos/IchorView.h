@@ -23,6 +23,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)feed:(NSData *)data;
 - (BOOL)setColumns:(NSUInteger)columns rows:(NSUInteger)rows;
 - (void)followOutput;
+// Offer key equivalents from the host's input responder. The query stays
+// local to this view and is never written to a shared find pasteboard.
+- (BOOL)handleFindKey:(NSEvent *)key russian:(BOOL)russian NS_SWIFT_NAME(handleFindKey(_:russian:));
+// Pass an NSTextFinderAction or the matching NSFindPanelAction tag.
+- (void)performFindAction:(NSInteger)action russian:(BOOL)russian NS_SWIFT_NAME(performFindAction(_:russian:));
 - (void)updateFocus;
 - (void)pasteString:(NSString *)text NS_SWIFT_NAME(pasteString(_:));
 - (nullable NSString *)explicitLinkAtEvent:(NSEvent *)event NS_SWIFT_NAME(explicitLink(at:));

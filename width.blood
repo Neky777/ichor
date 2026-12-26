@@ -102,6 +102,7 @@ priv fn is_zero_width(c: u32) -> bool {
         || (c >= 0x05C1 && c <= 0x05C2)
         || (c >= 0x05C4 && c <= 0x05C5)
         || c == 0x05C7
+        || c == 0xFB1E
         || (c >= 0x0600 && c <= 0x0605)
         || (c >= 0x0610 && c <= 0x061A)
         || (c >= 0x064B && c <= 0x065F)
@@ -168,6 +169,7 @@ priv fn is_zero_width(c: u32) -> bool {
         || (c >= 0x0CCC && c <= 0x0CCD)
         || (c >= 0x0CE2 && c <= 0x0CE3)
         || (c >= 0x0D00 && c <= 0x0D01)
+        || c == 0x0D81
         || (c >= 0x0D3B && c <= 0x0D3C)
         || (c >= 0x0D41 && c <= 0x0D44)
         || c == 0x0D4D
@@ -193,6 +195,7 @@ priv fn is_zero_width(c: u32) -> bool {
         || c == 0x0FC6
         || (c >= 0x1AB0 && c <= 0x1AFF)
         || (c >= 0x1DC0 && c <= 0x1DFF)
+        || (c >= 0x2DE0 && c <= 0x2DFF)
         || (c >= 0x20D0 && c <= 0x20FF)
         || (c >= 0x1CD0 && c <= 0x1CD2)
         || (c >= 0x1CD4 && c <= 0x1CE0)
@@ -200,6 +203,10 @@ priv fn is_zero_width(c: u32) -> bool {
         || c == 0x1CED
         || c == 0x1CF4
         || (c >= 0x1CF8 && c <= 0x1CFA)
+        || c == 0xA66F
+        || (c >= 0xA670 && c <= 0xA672)
+        || (c >= 0xA674 && c <= 0xA67D)
+        || (c >= 0xA69E && c <= 0xA69F)
         || (c >= 0xFE20 && c <= 0xFE2F) {
         return true
     }
@@ -294,6 +301,7 @@ priv fn is_wide(c: u32) -> bool {
         || c == 0x1F0CF
         || (c >= 0x1F18E && c <= 0x1F19A)
         || (c >= 0x1F200 && c <= 0x1F251)
+        || (c >= 0x1F260 && c <= 0x1F265)
         || (c >= 0x1F300 && c <= 0x1F64F)
         || (c >= 0x1F680 && c <= 0x1F6FF)
         || (c >= 0x1F7E0 && c <= 0x1F7EB)

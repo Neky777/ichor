@@ -64,7 +64,7 @@ METAL_FLAGS := -mmacosx-version-min=26.0 -std=c++17 -O3 -Wall -Wextra -fobjc-arc
 METAL_LINK := -framework Cocoa -framework CoreText -framework Metal -framework MetalKit -framework QuartzCore
 .PHONY: metal-library
 metal-library: build/libIchorMetal.a
-build/libIchorMetal.a: build/libichor.a macos/MetalGrid.mm macos/MetalGrid.h macos/IchorView.mm macos/IchorView.h macos/Viewport.hpp macos/KeyEncoding.hpp macos/Handoff.hpp macos/module.modulemap
+build/libIchorMetal.a: build/libichor.a macos/MetalGrid.mm macos/MetalGrid.h macos/IchorView.mm macos/IchorView.h macos/Viewport.hpp macos/KeyEncoding.hpp macos/Find.hpp macos/FindPanel.h macos/Handoff.hpp macos/module.modulemap
 	$(CXX) $(METAL_FLAGS) -c macos/MetalGrid.mm -o build/MetalGrid.o
 	$(CXX) $(METAL_FLAGS) -c macos/IchorView.mm -o build/IchorView.o
 	libtool -static -o $@ build/MetalGrid.o build/IchorView.o
@@ -74,7 +74,11 @@ metal: build/ichor-metal
 build/ichor-metal: build/libIchorMetal.a macos/InputQueue.hpp $(METAL_SRC)
 	$(CXX) $(METAL_FLAGS) $(METAL_SRC) build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o $@
 
-metal-check: build/ichor-metal tests/input.mm tests/key_encoding.mm
+metal-check: build/ichor-metal tests/input.mm tests/key_encoding.mm tests/find.mm tests/find_panel.mm
+	$(CXX) $(METAL_FLAGS) -Imacos tests/find.mm build/libichor.a -framework Foundation -o build/find-test
+	build/find-test
+	$(CXX) $(METAL_FLAGS) -Imacos tests/find_panel.mm $(METAL_LINK) -o build/find-panel-test
+	build/find-panel-test
 	$(CXX) $(METAL_FLAGS) -Imacos tests/key_encoding.mm $(METAL_LINK) -o build/key-encoding-test
 	build/key-encoding-test
 	build/ichor-metal --check
@@ -108,3 +112,18 @@ presentation: build/presentation
 
 build/presentation: benchmarks/presentation.mm build/libIchorMetal.a
 	$(CXX) $(METAL_FLAGS) -Imacos $< build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o $@
+
+.PHONY: cadence
+cadence: build/cadence
+	build/cadence
+
+build/cadence: benchmarks/cadence.mm build/libIchorMetal.a
+	$(CXX) $(METAL_FLAGS) -Imacos $< build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o $@
+
+.PHONY: ownership
+ownership: build/ownership build/ownership_ipc
+	build/ownership
+	build/ownership_ipc
+
+build/ownership build/ownership_ipc: build/%: benchmarks/%.c build/libichor.a
+	$(CC) -std=gnu11 -O3 -Wall -Wextra -Ibuild $< build/libichor.a -o $@

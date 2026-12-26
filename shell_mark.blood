@@ -3,21 +3,28 @@ namespace ichor
 // Low byte: unknown, prompt, editing, running, finished. The upper bytes
 // hold exit + 1, only for a paired C -> D;0..255. A PTY can print arbitrary
 // bytes: shell marks are display hints, never process/lifecycle authority.
-fn shell_mark(previous: u32, data: [u8]) -> u32 {
-    if data.len() == 0 || (data.len() > 1 && data[1] != ';') { return previous }
+// Each accepted marker retains a bounded history and monotonic sequence.
+@derive(Copy)
+struct ShellUpdate {
+    mark: u32 = 0
+    accepted: bool = false
+}
+
+fn shell_update(previous: u32, data: [u8]) -> ShellUpdate {
+    if data.len() == 0 || (data.len() > 1 && data[1] != ';') { return ShellUpdate { mark: previous } }
     let code = previous & 0xffffff00
-    if data[0] == 'A' { return code | 1 }
-    if data[0] == 'B' { return code | 2 }
-    if data[0] == 'C' { return 3 }
-    if data[0] != 'D' || previous != 3 { return previous }
-    if data.len() < 3 || data.len() > 5 { return 4 }
+    if data[0] == 'A' { return ShellUpdate { mark: code | 1, accepted: true } }
+    if data[0] == 'B' { return ShellUpdate { mark: code | 2, accepted: true } }
+    if data[0] == 'C' { return ShellUpdate { mark: 3, accepted: true } }
+    if data[0] != 'D' || previous != 3 { return ShellUpdate { mark: previous } }
+    if data.len() < 3 || data.len() > 5 { return ShellUpdate { mark: 4, accepted: true } }
     let exit: u32 = 0
     for i in 2..data.len() {
-        if data[i] < '0' || data[i] > '9' { return 4 }
+        if data[i] < '0' || data[i] > '9' { return ShellUpdate { mark: 4, accepted: true } }
         exit = exit * 10 + (data[i] - '0').to_u32()
     }
-    if exit > 255 { return 4 }
-    ((exit + 1) << 8) | 4
+    if exit > 255 { return ShellUpdate { mark: 4, accepted: true } }
+    ShellUpdate { mark: ((exit + 1) << 8) | 4, accepted: true }
 }
 
 @export("ichor_command_mark")
