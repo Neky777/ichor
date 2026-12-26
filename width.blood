@@ -1,0 +1,302 @@
+namespace ichor
+
+/// Scalar-level cell width heuristic: 0, 1, or 2 columns.
+///
+/// Width rules:
+/// - 0 for C0/C1 controls, combining and format scalars, variation
+///   selectors, ZWJ/ZWNJ and bidi controls, Hangul conjoining vowels and
+///   finals, and other zero-advance marks.
+/// - 2 for common East Asian Wide/Fullwidth scalars and emoji.
+/// - 1 for everything else: ASCII, Cyrillic, ambiguous East Asian width
+///   (including most Greek, box drawing, and text-default symbols),
+///   unassigned scalars, private use, and invalid scalar values.
+///
+/// Limits: this is a compact hand-written heuristic, not a full UAX #11
+/// table and not grapheme-aware. Scalars are classified independently, so
+/// ZWJ sequences, variation-selector sequences, flags (regional indicators
+/// are narrow), keycaps, and emoji modifiers are not measured as clusters;
+/// emoji modifiers inside the pictograph block count as 2. Emoji blocks
+/// are treated broadly as wide even where a scalar defaults to text
+/// presentation. Combining-mark coverage is curated (Latin, Cyrillic,
+/// Hebrew, Arabic, NKo, major Indic scripts, Thai, Lao, Tibetan, common
+/// symbol marks, Hangul jamo); rare script-specific marks may return 1.
+pub fn cell_width(scalar: u32) -> u64 {
+    if scalar > 0x10FFFF || (scalar >= 0xD800 && scalar <= 0xDFFF) {
+        return 1
+    }
+    if is_zero_width(scalar) {
+        return 0
+    }
+    if is_wide(scalar) {
+        return 2
+    }
+    1
+}
+
+/// Appends the UTF-8 encoding of `scalar` to `out`.
+///
+/// Surrogates and values above U+10FFFF are invalid scalars and are encoded
+/// as U+FFFD REPLACEMENT CHARACTER (EF BF BD).
+pub fn push_scalar(mut out: std.bytes.Bytes, scalar: u32) {
+    let c = if scalar <= 0x10FFFF && !(scalar >= 0xD800 && scalar <= 0xDFFF) {
+        scalar
+    } else {
+        0xFFFD
+    }
+    if c <= 0x7F {
+        out.push_byte(c.to_u8())
+    } else if c <= 0x7FF {
+        out.push_byte((0xC0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else if c <= 0xFFFF {
+        out.push_byte((0xE0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    }
+}
+
+priv fn is_zero_width(c: u32) -> bool {
+    // C0 controls, DEL, and C1 controls.
+    if c <= 0x001F || (c >= 0x007F && c <= 0x009F) {
+        return true
+    }
+
+    // Soft hyphen, joiners, bidi and format controls, variation selectors,
+    // tag characters, and other default-ignorable scalars.
+    if c == 0x00AD
+        || c == 0x061C
+        || c == 0x070F
+        || (c >= 0x0890 && c <= 0x0891)
+        || c == 0x08E2
+        || (c >= 0x180B && c <= 0x180F)
+        || (c >= 0x200B && c <= 0x200F)
+        || (c >= 0x2028 && c <= 0x202E)
+        || (c >= 0x2060 && c <= 0x206F)
+        || (c >= 0xFE00 && c <= 0xFE0F)
+        || c == 0xFEFF
+        || (c >= 0xFFF9 && c <= 0xFFFB)
+        || (c >= 0x13430 && c <= 0x1345F)
+        || (c >= 0x1BCA0 && c <= 0x1BCA3)
+        || (c >= 0x1D173 && c <= 0x1D17A)
+        || (c >= 0xE0000 && c <= 0xE007F)
+        || (c >= 0xE0100 && c <= 0xE01EF) {
+        return true
+    }
+
+    // Combining marks: generic diacritics, Cyrillic, Hebrew, Arabic, NKo,
+    // major Indic scripts, Sinhala, Thai, Lao, and Tibetan.
+    if (c >= 0x0300 && c <= 0x036F)
+        || (c >= 0x0483 && c <= 0x0489)
+        || (c >= 0x0591 && c <= 0x05BD)
+        || c == 0x05BF
+        || (c >= 0x05C1 && c <= 0x05C2)
+        || (c >= 0x05C4 && c <= 0x05C5)
+        || c == 0x05C7
+        || (c >= 0x0600 && c <= 0x0605)
+        || (c >= 0x0610 && c <= 0x061A)
+        || (c >= 0x064B && c <= 0x065F)
+        || c == 0x0670
+        || (c >= 0x06D6 && c <= 0x06DC)
+        || (c >= 0x06DF && c <= 0x06E4)
+        || (c >= 0x06E7 && c <= 0x06E8)
+        || (c >= 0x06EA && c <= 0x06ED)
+        || c == 0x0711
+        || (c >= 0x0730 && c <= 0x074A)
+        || (c >= 0x07A6 && c <= 0x07B0)
+        || (c >= 0x07EB && c <= 0x07F3)
+        || c == 0x07FD
+        || (c >= 0x08D3 && c <= 0x08FF)
+        || (c >= 0x0900 && c <= 0x0902)
+        || c == 0x093A
+        || c == 0x093C
+        || (c >= 0x0941 && c <= 0x0948)
+        || c == 0x094D
+        || (c >= 0x0951 && c <= 0x0957)
+        || (c >= 0x0962 && c <= 0x0963)
+        || c == 0x0981
+        || c == 0x09BC
+        || (c >= 0x09C1 && c <= 0x09C4)
+        || c == 0x09CD
+        || (c >= 0x09E2 && c <= 0x09E3)
+        || c == 0x09FE
+        || (c >= 0x0A01 && c <= 0x0A02)
+        || c == 0x0A3C
+        || (c >= 0x0A41 && c <= 0x0A42)
+        || (c >= 0x0A47 && c <= 0x0A48)
+        || (c >= 0x0A4B && c <= 0x0A4D)
+        || c == 0x0A51
+        || (c >= 0x0A70 && c <= 0x0A71)
+        || c == 0x0A75
+        || (c >= 0x0A81 && c <= 0x0A82)
+        || c == 0x0ABC
+        || (c >= 0x0AC1 && c <= 0x0AC5)
+        || (c >= 0x0AC7 && c <= 0x0AC8)
+        || c == 0x0ACD
+        || (c >= 0x0AE2 && c <= 0x0AE3)
+        || (c >= 0x0AFA && c <= 0x0AFF)
+        || c == 0x0B01
+        || c == 0x0B3C
+        || c == 0x0B3F
+        || (c >= 0x0B41 && c <= 0x0B44)
+        || c == 0x0B4D
+        || (c >= 0x0B55 && c <= 0x0B56)
+        || (c >= 0x0B62 && c <= 0x0B63)
+        || c == 0x0B82
+        || c == 0x0BC0
+        || c == 0x0BCD
+        || c == 0x0C00
+        || c == 0x0C04
+        || (c >= 0x0C3E && c <= 0x0C40)
+        || (c >= 0x0C46 && c <= 0x0C48)
+        || (c >= 0x0C4A && c <= 0x0C4D)
+        || (c >= 0x0C55 && c <= 0x0C56)
+        || (c >= 0x0C62 && c <= 0x0C63)
+        || c == 0x0C81
+        || c == 0x0CBC
+        || c == 0x0CBF
+        || c == 0x0CC6
+        || (c >= 0x0CCC && c <= 0x0CCD)
+        || (c >= 0x0CE2 && c <= 0x0CE3)
+        || (c >= 0x0D00 && c <= 0x0D01)
+        || (c >= 0x0D3B && c <= 0x0D3C)
+        || (c >= 0x0D41 && c <= 0x0D44)
+        || c == 0x0D4D
+        || (c >= 0x0D62 && c <= 0x0D63)
+        || c == 0x0DCA
+        || (c >= 0x0DD2 && c <= 0x0DD4)
+        || c == 0x0DD6
+        || c == 0x0E31
+        || (c >= 0x0E34 && c <= 0x0E3A)
+        || (c >= 0x0E47 && c <= 0x0E4E)
+        || c == 0x0EB1
+        || (c >= 0x0EB4 && c <= 0x0EBC)
+        || (c >= 0x0EC8 && c <= 0x0ECE)
+        || (c >= 0x0F18 && c <= 0x0F19)
+        || c == 0x0F35
+        || c == 0x0F37
+        || c == 0x0F39
+        || (c >= 0x0F71 && c <= 0x0F7E)
+        || (c >= 0x0F80 && c <= 0x0F84)
+        || (c >= 0x0F86 && c <= 0x0F87)
+        || (c >= 0x0F8D && c <= 0x0F97)
+        || (c >= 0x0F99 && c <= 0x0FBC)
+        || c == 0x0FC6
+        || (c >= 0x1AB0 && c <= 0x1AFF)
+        || (c >= 0x1DC0 && c <= 0x1DFF)
+        || (c >= 0x20D0 && c <= 0x20FF)
+        || (c >= 0x1CD0 && c <= 0x1CD2)
+        || (c >= 0x1CD4 && c <= 0x1CE0)
+        || (c >= 0x1CE2 && c <= 0x1CE8)
+        || c == 0x1CED
+        || c == 0x1CF4
+        || (c >= 0x1CF8 && c <= 0x1CFA)
+        || (c >= 0xFE20 && c <= 0xFE2F) {
+        return true
+    }
+
+    // Conjoining Hangul vowels/finals and combining marks inside CJK blocks.
+    if (c >= 0x1160 && c <= 0x11FF)
+        || (c >= 0x302A && c <= 0x302D)
+        || (c >= 0x3099 && c <= 0x309A)
+        || (c >= 0xD7B0 && c <= 0xD7FF) {
+        return true
+    }
+    false
+}
+
+priv fn is_wide(c: u32) -> bool {
+    // Hangul syllables, conjoining initial jamo, and Jamo Extended-A.
+    if (c >= 0x1100 && c <= 0x115F)
+        || (c >= 0xA960 && c <= 0xA97F)
+        || (c >= 0xAC00 && c <= 0xD7A3) {
+        return true
+    }
+
+    // CJK punctuation, kana, bopomofo, compatibility jamo, enclosed CJK,
+    // compatibility ideographs, vertical and fullwidth forms.
+    if (c >= 0x2E80 && c <= 0x303E)
+        || (c >= 0x3041 && c <= 0x3247)
+        || (c >= 0x3250 && c <= 0x33FF)
+        || (c >= 0x3400 && c <= 0x4DBF)
+        || (c >= 0x4E00 && c <= 0x9FFF)
+        || (c >= 0xA000 && c <= 0xA4C6)
+        || (c >= 0xF900 && c <= 0xFAFF)
+        || (c >= 0xFE10 && c <= 0xFE19)
+        || (c >= 0xFE30 && c <= 0xFE6F)
+        || (c >= 0xFF01 && c <= 0xFF60)
+        || (c >= 0xFFE0 && c <= 0xFFE6) {
+        return true
+    }
+
+    // Ideographic marks, Tangut and Khitan, Kana supplement, Nushu, and the
+    // CJK ideograph extension planes (Ext B and later).
+    if (c >= 0x16FE0 && c <= 0x16FE4)
+        || (c >= 0x16FF0 && c <= 0x16FF1)
+        || (c >= 0x17000 && c <= 0x18CD5)
+        || (c >= 0x18D00 && c <= 0x18D08)
+        || (c >= 0x1AFF0 && c <= 0x1AFFE)
+        || (c >= 0x1B000 && c <= 0x1B122)
+        || c == 0x1B132
+        || (c >= 0x1B150 && c <= 0x1B152)
+        || c == 0x1B155
+        || (c >= 0x1B164 && c <= 0x1B167)
+        || (c >= 0x1B170 && c <= 0x1B2FB)
+        || (c >= 0x20000 && c <= 0x3FFFF) {
+        return true
+    }
+
+    // Emoji-presentation BMP symbols and the main emoji blocks. Text-default
+    // symbols outside this list (for example U+2600, U+2764) stay narrow.
+    if (c >= 0x231A && c <= 0x231B)
+        || (c >= 0x2329 && c <= 0x232A)
+        || (c >= 0x23E9 && c <= 0x23EC)
+        || c == 0x23F0
+        || c == 0x23F3
+        || (c >= 0x25FD && c <= 0x25FE)
+        || (c >= 0x2614 && c <= 0x2615)
+        || (c >= 0x2648 && c <= 0x2653)
+        || c == 0x267F
+        || c == 0x2693
+        || c == 0x26A1
+        || (c >= 0x26AA && c <= 0x26AB)
+        || (c >= 0x26BD && c <= 0x26BE)
+        || (c >= 0x26C4 && c <= 0x26C5)
+        || c == 0x26CE
+        || c == 0x26D4
+        || c == 0x26EA
+        || (c >= 0x26F2 && c <= 0x26F3)
+        || c == 0x26F5
+        || c == 0x26FA
+        || c == 0x26FD
+        || c == 0x2705
+        || (c >= 0x270A && c <= 0x270B)
+        || c == 0x2728
+        || c == 0x274C
+        || c == 0x274E
+        || (c >= 0x2753 && c <= 0x2755)
+        || c == 0x2757
+        || (c >= 0x2795 && c <= 0x2797)
+        || c == 0x27B0
+        || c == 0x27BF
+        || (c >= 0x2B1B && c <= 0x2B1C)
+        || c == 0x2B50
+        || c == 0x2B55
+        || c == 0x1F004
+        || c == 0x1F0CF
+        || (c >= 0x1F18E && c <= 0x1F19A)
+        || (c >= 0x1F200 && c <= 0x1F251)
+        || (c >= 0x1F300 && c <= 0x1F64F)
+        || (c >= 0x1F680 && c <= 0x1F6FF)
+        || (c >= 0x1F7E0 && c <= 0x1F7EB)
+        || c == 0x1F7F0
+        || (c >= 0x1F900 && c <= 0x1F9FF)
+        || (c >= 0x1FA70 && c <= 0x1FAFF) {
+        return true
+    }
+    false
+}

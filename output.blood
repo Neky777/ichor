@@ -1,0 +1,81 @@
+namespace ichor
+
+fn Row.write_text(row: Row, mut out: std.bytes.Bytes) {
+    let end = row.cells.len()
+    while end > 0 && row.cells[end - 1].scalar == 32 && row.cells[end - 1].mark == 0 {
+        end -= 1
+    }
+    for i in 0..end {
+        let c = row.cells[i]
+        if c.scalar != 0 { push_scalar(mut out, c.scalar) }
+        if c.mark != 0 { push_scalar(mut out, c.mark) }
+    }
+}
+
+fn Row.text(row: Row) -> str {
+    let out = std.bytes.Bytes.with_capacity(row.cells.len())
+    row.write_text(mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+/// These accessors distinguish an empty line from a row outside the buffer.
+pub fn Terminal.line(t: Terminal, y: u64) -> Option<str> {
+    if y >= t.rows() { return .None }
+    .Some(t.screen.lines[t.screen.visible(y)].text())
+}
+
+/// Scrollback row 0 is the oldest retained row. History belongs to the primary screen.
+pub fn Terminal.history(t: Terminal, y: u64) -> Option<str> {
+    if y >= t.history_len() { return .None }
+    .Some(t.screen.lines[t.screen.index(y)].text())
+}
+
+pub fn Terminal.text(t: Terminal) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(t.cols() * t.rows())
+    for y in 0..t.rows() {
+        t.screen.lines[t.screen.visible(y)].write_text(mut out)
+        out.push_byte(10)
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct LineUpdate { y: u64, text: str }
+
+@derive(std.Json)
+pub struct Frame {
+    version: u64 = 1
+    base: u64
+    revision: u64
+    cols: u64
+    rows: u64
+    cursor_x: u64
+    cursor_y: u64
+    cursor_visible: bool
+    alternate: bool
+    history_rows: u64
+    lines: Vec<LineUpdate>
+}
+
+/// Text-only agent view. base == 0 replaces the whole screen. Otherwise
+/// replace the listed rows in the caller's matching base revision.
+pub fn Terminal.frame(t: Terminal, since: u64) -> Frame {
+    let lines = Vec.new<LineUpdate>()
+    for y in 0..t.rows() {
+        if t.changed(y, since) {
+            lines.push(LineUpdate { y, text: t.screen.lines[t.screen.visible(y)].text() })
+        }
+    }
+    Frame {
+        base: if t.needs_snapshot(since) { 0 } else { since }
+        revision: t.rev
+        cols: t.cols()
+        rows: t.rows()
+        cursor_x: t.cursor_x()
+        cursor_y: t.cursor_y()
+        cursor_visible: t.show_cursor
+        alternate: t.alternate()
+        history_rows: t.history_len()
+        lines: move lines
+    }
+}

@@ -1,0 +1,57 @@
+namespace ichor
+
+fn styled(params: [u64]) -> Style {
+    let s = Style {}
+    s.sgr(params)
+    s
+}
+
+test "SGR codes and flag bits are distinct from palette codes" {
+    let s = styled([1u64, 2, 3, 4, 5, 7, 8, 9])
+    assert s.flags == 255
+    s.sgr([22u64, 23, 24, 25, 27, 28, 29])
+    assert s == Style {}
+    s.sgr([1u64, 4, 32, 44])
+    assert s == Style { fg: 0x01000002, bg: 0x01000004, flags: 9 }
+    s.sgr([0u64, 3])
+    assert s == Style { flags: 4 }
+    s.sgr([])
+    assert s == Style {}
+}
+
+test "bright palette and default colors" {
+    let s = styled([4u64, 91, 102])
+    assert s == Style { fg: 0x01000009, bg: 0x0100000a, flags: 8 }
+    s.sgr([39u64, 49])
+    assert s == Style { flags: 8 }
+}
+
+test "indexed and truecolor extended colors" {
+    let a = styled([38u64, 5, 196, 48, 5, 21])
+    assert a.fg == 0x010000C4u32 && a.bg == 0x01000015u32 && a.flags == 0u32
+    let b = styled([38u64, 2, 1, 2, 3, 48, 2, 255, 128, 0])
+    assert b.fg == 0x02010203u32 && b.bg == 0x02FF8000u32 && b.flags == 0u32
+}
+
+test "malformed truncated invalid channels and unknowns are ignored" {
+    let a = styled([1u64, 38])
+    assert a.flags == 1u32 && a.fg == 0u32
+    assert styled([38u64, 5]).fg == 0u32
+    assert styled([48u64, 2, 1, 2]).bg == 0u32
+    let b = styled([38u64, 5, 256, 1])
+    assert b.fg == 0u32 && b.flags == 1u32
+    let c = styled([48u64, 2, 300, 0, 0, 4])
+    assert c.bg == 0u32 && c.flags == 8u32
+    let d = styled([38u64, 7, 1, 999, 21, 2])
+    assert d.fg == 0u32 && d.flags == 3u32
+}
+
+test "mutation is in place and truncated state does not leak across calls" {
+    let s = Style {}
+    s.sgr([1u64, 38, 5])
+    assert s.flags == 1u32 && s.fg == 0u32
+    s.sgr([31u64])
+    assert s.flags == 1u32 && s.fg == 0x01000001u32
+    s.sgr([])
+    assert s == Style {}
+}

@@ -1,0 +1,323 @@
+namespace ichor
+
+// A continuation cell has scalar 0. The first prototype stores one combining
+// mark per base cell. Width is structural, independent of the renderer's font.
+@derive(Copy, Eq)
+pub struct Cell {
+    scalar: u32 = 32
+    mark: u32 = 0
+    style: Style = Style {}
+}
+
+struct Row {
+    cells: Vec<Cell>
+    changed: u64
+}
+
+fn Row.blank(cols: u64, style: Style, revision: u64) -> Row {
+    let cells = Vec.with_capacity<Cell>(cols)
+    for _ in 0..cols { cells.push(Cell { style }) }
+    Row { cells: move cells, changed: revision }
+}
+
+// Break both halves of a glyph before overwriting one of them.
+fn Row.split(mut row: Row, at: u64) {
+    if at > 0 && at < row.cells.len() && row.cells[at].scalar == 0 {
+        row.cells[at - 1] = Cell {}
+        row.cells[at] = Cell {}
+    }
+}
+
+fn Row.erase(mut row: Row, start: u64, end: u64, style: Style, revision: u64) {
+    row.split(start)
+    row.split(end)
+    for x in start..end { row.cells[x] = Cell { style } }
+    row.changed = revision
+}
+
+fn Row.edit(mut row: Row, x: u64, amount: u64, insert: bool, style: Style, rev: u64) {
+    let end = row.cells.len()
+    let n = std.num.min(amount, end - x)
+    row.split(x)
+    if insert {
+        row.split(end - n)
+        let i = end
+        while i > x + n {
+            i -= 1
+            row.cells[i] = row.cells[i - n]
+        }
+        row.erase(x, x + n, style, rev)
+    } else {
+        row.split(x + n)
+        for i in x..(end - n) { row.cells[i] = row.cells[i + n] }
+        row.erase(end - n, end, style, rev)
+    }
+}
+
+@derive(Copy)
+struct Cursor {
+    x: u64 = 0
+    y: u64 = 0
+    pending: bool = false
+    pen: Style = Style {}
+}
+
+// Oldest history first, followed by visible rows. Allocate history lazily.
+// Once full, a line feed recycles exactly one row without shifting the screen.
+struct Grid {
+    cols: u64
+    rows: u64
+    limit: u64
+    lines: Vec<Row>
+    first: u64 = 0
+    cursor: Cursor = Cursor {}
+    saved: Cursor = Cursor {}
+    top: u64 = 0
+    bottom: u64
+    scrolled: u64 = 1
+}
+
+fn Grid.new(cols: u64, rows: u64, limit: u64) -> Grid {
+    let lines = Vec.with_capacity<Row>(rows)
+    for _ in 0..rows { lines.push(Row.blank(cols, Style {}, 1)) }
+    Grid { cols, rows, limit, lines: move lines, bottom: rows - 1 }
+}
+
+fn Grid.index(g: Grid, ordinal: u64) -> u64 {
+    let raw = g.first + ordinal
+    if raw < g.lines.len() { raw } else { raw - g.lines.len() }
+}
+
+fn Grid.visible(g: Grid, y: u64) -> u64 {
+    g.index(g.lines.len() - g.rows + y)
+}
+
+fn Grid.blank_style(g: Grid) -> Style { Style { bg: g.cursor.pen.bg } }
+
+fn Grid.at(mut g: Grid, x: u64, y: u64) {
+    g.cursor.x = std.num.min(g.cols - 1, x)
+    g.cursor.y = std.num.min(g.rows - 1, y)
+    g.cursor.pending = false
+}
+
+fn Grid.clear_row(mut g: Grid, y: u64, start: u64, end: u64, rev: u64) {
+    let slot = g.visible(y)
+    let blank = g.blank_style()
+    g.lines[slot].erase(start, end, blank, rev)
+}
+
+fn Grid.copy_row(mut g: Grid, from: u64, to: u64, rev: u64) {
+    let source = g.visible(from)
+    let dest = g.visible(to)
+    for i in 0..g.cols { g.lines[dest].cells[i] = g.lines[source].cells[i] }
+    g.lines[dest].changed = rev
+}
+
+@derive(Copy, Eq)
+priv enum Scroll { Archive, Up, Down }
+
+priv fn Grid.scroll(mut g: Grid, start: u64, end: u64, amount: u64, direction: Scroll, rev: u64) {
+    let count = std.num.min(amount, end + 1 - start)
+    if direction == .Archive && start == 0 && end + 1 == g.rows {
+        for _ in 0..count {
+            if g.lines.len() < g.rows + g.limit {
+                let blank = Row.blank(g.cols, g.blank_style(), rev)
+                g.lines.push(move blank)
+            } else {
+                g.first = g.index(1)
+                g.clear_row(end, 0, g.cols, rev)
+            }
+        }
+        g.scrolled = rev
+    } else if direction != .Down {
+        for y in start..(end + 1 - count) { g.copy_row(y + count, y, rev) }
+        for y in (end + 1 - count)..(end + 1) { g.clear_row(y, 0, g.cols, rev) }
+    } else {
+        let y = end + 1
+        while y > start + count {
+            y -= 1
+            g.copy_row(y - count, y, rev)
+        }
+        for i in start..(start + count) { g.clear_row(i, 0, g.cols, rev) }
+    }
+}
+
+fn Grid.linefeed(mut g: Grid, rev: u64) {
+    g.cursor.pending = false
+    if g.cursor.y == g.bottom {
+        g.scroll(g.top, g.bottom, 1, .Archive, rev)
+    } else if g.cursor.y + 1 < g.rows { g.cursor.y += 1 }
+}
+
+fn Grid.reverse_index(mut g: Grid, rev: u64) {
+    g.cursor.pending = false
+    if g.cursor.y == g.top {
+        g.scroll(g.top, g.bottom, 1, .Down, rev)
+    } else if g.cursor.y > 0 { g.cursor.y -= 1 }
+}
+
+// Wrapping is delayed until the next printable scalar. A combining mark
+// immediately after the right margin still belongs on the previous line.
+fn Grid.put(mut g: Grid, scalar: u32, width: u64, modes: Modes, rev: u64) {
+    if width == 0 {
+        if !g.cursor.pending && g.cursor.x == 0 { return }
+        let slot = g.visible(g.cursor.y)
+        let x = g.cursor.x
+        if !g.cursor.pending { x -= 1 }
+        if x > 0 && g.lines[slot].cells[x].scalar == 0 { x -= 1 }
+        g.lines[slot].cells[x].mark = scalar
+        g.lines[slot].changed = rev
+        return
+    }
+    if modes.wrap && (g.cursor.pending || (width == 2 && g.cols > 1 && g.cursor.x + 1 == g.cols)) {
+        g.cursor.x = 0
+        g.linefeed(rev)
+    }
+    let x = g.cursor.x
+    let slot = g.visible(g.cursor.y)
+    let fit = x + width <= g.cols
+    let len = if fit { width } else { 1u64 }
+    let pen = g.cursor.pen
+    if modes.insert {
+        let blank = g.blank_style()
+        g.lines[slot].edit(x, len, true, blank, rev)
+    }
+    g.lines[slot].split(x)
+    g.lines[slot].split(x + len)
+    g.lines[slot].cells[x] = Cell { scalar: if fit { scalar } else { 0xfffd }, style: pen }
+    if len == 2 { g.lines[slot].cells[x + 1] = Cell { scalar: 0, style: pen } }
+    g.lines[slot].changed = rev
+    g.cursor.x = std.num.min(x + len, g.cols - 1)
+    g.cursor.pending = modes.wrap && x + len == g.cols
+}
+
+// Discard old scrollback without clearing the current screen.
+fn Grid.drop_history(mut g: Grid) {
+    if g.lines.len() == g.rows { return }
+    let visible = Vec.with_capacity<Row>(g.rows)
+    for y in 0..g.rows {
+        let i = g.visible(y)
+        visible.push(g.lines[i].clone())
+    }
+    g.lines = move visible
+    g.first = 0
+}
+
+fn Grid.erase_display(mut g: Grid, how: u64, rev: u64) {
+    let y = g.cursor.y
+    if how == 0 {
+        g.clear_row(y, g.cursor.x, g.cols, rev)
+        for i in (y + 1)..g.rows { g.clear_row(i, 0, g.cols, rev) }
+    } else if how == 1 {
+        for i in 0..y { g.clear_row(i, 0, g.cols, rev) }
+        g.clear_row(y, 0, g.cursor.x + 1, rev)
+    } else if how == 2 {
+        for i in 0..g.rows { g.clear_row(i, 0, g.cols, rev) }
+    } else if how == 3 {
+        g.drop_history()
+    }
+}
+
+fn back(value: u64, n: u64) -> u64 {
+    if value > n { value - n } else { 0 }
+}
+
+priv fn arg(params: [u64], i: u64, fallback: u64) -> u64 {
+    if i < params.len() && params[i] != 0 { params[i] } else { fallback }
+}
+
+fn Grid.command(mut g: Grid, final_byte: u8, params: [u64], rev: u64) {
+    let n = arg(params, 0, 1)
+    let how = arg(params, 0, 0)
+    let x = g.cursor.x
+    let y = g.cursor.y
+    let slot = g.visible(y)
+    let inside = y >= g.top && y <= g.bottom
+    let high = if inside { g.bottom } else { g.rows - 1 }
+    let low = if inside { g.top } else { 0u64 }
+    match final_byte {
+        'A' => g.at(x, std.num.max(low, back(y, n))),
+        'B' | 'e' => g.at(x, std.num.min(high, y + n)),
+        'C' | 'a' => g.at(x + n, y),
+        'D' => g.at(back(x, n), y),
+        'E' => g.at(0, std.num.min(high, y + n)),
+        'F' => g.at(0, std.num.max(low, back(y, n))),
+        'G' | 96 => g.at(n - 1, y),
+        'H' | 'f' => g.at(arg(params, 1, 1) - 1, n - 1),
+        'd' => g.at(x, n - 1),
+        'J' => {
+            g.cursor.pending = false
+            g.erase_display(how, rev)
+        }
+        'K' => {
+            g.cursor.pending = false
+            if how == 0 { g.clear_row(y, x, g.cols, rev) }
+            if how == 1 { g.clear_row(y, 0, x + 1, rev) }
+            if how == 2 { g.clear_row(y, 0, g.cols, rev) }
+        }
+        'L' | 'M' => {
+            if inside {
+                g.scroll(y, g.bottom, n, if final_byte == 'M' { Scroll.Up } else { Scroll.Down }, rev)
+                g.at(0, y)
+            }
+        }
+        'S' | 'T' => {
+            g.cursor.pending = false
+            g.scroll(g.top, g.bottom, n, if final_byte == 'S' { Scroll.Archive } else { Scroll.Down }, rev)
+        }
+        'P' | '@' => {
+            g.cursor.pending = false
+            let blank = g.blank_style()
+            g.lines[slot].edit(x, n, final_byte == '@', blank, rev)
+        }
+        'X' => {
+            g.cursor.pending = false
+            g.clear_row(y, x, std.num.min(x + n, g.cols), rev)
+        }
+        'm' => g.cursor.pen.sgr(params),
+        'r' => {
+            let bottom = arg(params, 1, g.rows)
+            if n < bottom && bottom <= g.rows {
+                g.top = n - 1
+                g.bottom = bottom - 1
+                g.at(0, 0)
+            }
+        }
+        's' => g.saved = g.cursor,
+        'u' => g.cursor = g.saved,
+        _ => {}
+    }
+}
+
+// A printable ASCII run shares one style and one physical row. Only its two
+// boundaries can split an existing wide glyph. Stop before any control or
+// UTF-8 lead byte so the parser remains the sole owner of escape state.
+priv fn Row.ascii(mut row: Row, x: u64, pen: Style, bytes: [u8], rev: u64) -> u64 {
+    row.split(x)
+    let bound = std.num.min(row.cells.len() - x, bytes.len())
+    let n: u64 = 0
+    while n < bound {
+        let b = bytes[n]
+        if b < 32 || b > 126 { break }
+        row.cells[x + n] = Cell { scalar: b.to_u32(), style: pen }
+        n += 1
+    }
+    if x + n < row.cells.len() && row.cells[x + n].scalar == 0 {
+        row.cells[x + n] = Cell {}
+    }
+    row.changed = rev
+    n
+}
+
+fn Grid.put_ascii(mut g: Grid, bytes: [u8], rev: u64) -> u64 {
+    if g.cursor.pending {
+        g.cursor.x = 0
+        g.linefeed(rev)
+    }
+    let x = g.cursor.x
+    let slot = g.visible(g.cursor.y)
+    let n = g.lines[slot].ascii(x, g.cursor.pen, bytes, rev)
+    g.cursor.x = std.num.min(g.cols - 1, x + n)
+    g.cursor.pending = x + n == g.cols
+    n
+}

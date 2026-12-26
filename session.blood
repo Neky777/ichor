@@ -1,0 +1,102 @@
+namespace ichor
+
+// Local JSON Lines adapter for a session owner. There is no shell, model,
+// socket listener or file access here. feed carries captured *output* only.
+@derive(std.Json)
+priv struct Request {
+    op: str
+    text: str = ""
+    since: u64 = 0
+    x: u64 = 0
+    y: u64 = 0
+    cols: u64 = 0
+    rows: u64 = 0
+}
+
+@derive(Copy, std.Json)
+priv struct Ack { revision: u64 }
+
+@derive(std.Json)
+priv struct TextResult { revision: u64, text: str }
+
+@derive(Copy, std.Json)
+priv struct CellResult {
+    revision: u64
+    scalar: u32
+    mark: u32
+    fg: u32
+    bg: u32
+    flags: u32
+}
+
+priv fn response(mut t: Terminal, request: Request) -> str {
+    let revision = t.revision()
+    if request.op == "frame" { return std.json.encode(t.frame(request.since)) }
+    if request.op == "feed" {
+        t.feed(request.text)
+        return std.json.encode(Ack { revision: t.revision() })
+    }
+    if request.op == "resize" {
+        if request.cols == 0 || request.cols > MAX_COLS || request.rows == 0 || request.rows > MAX_ROWS {
+            return "{\"error\":\"invalid_size\"}"
+        }
+        t.resize(request.cols, request.rows)
+        return std.json.encode(Ack { revision: t.revision() })
+    }
+    if request.op == "line" || request.op == "history" {
+        let value = if request.op == "line" { t.line(request.y) } else { t.history(request.y) }
+        if move value is .Some(text) {
+            return std.json.encode(TextResult { revision, text: move text })
+        }
+        return "{\"error\":\"outside_buffer\"}"
+    }
+    if request.op == "cell" {
+        if t.cell(request.x, request.y) is .Some(c) {
+            return std.json.encode(CellResult {
+                revision
+                scalar: c.scalar
+                mark: c.mark
+                fg: c.style.fg
+                bg: c.style.bg
+                flags: c.style.flags
+            })
+        }
+        return "{\"error\":\"outside_buffer\"}"
+    }
+    "{\"error\":\"unknown_operation\"}"
+}
+
+priv fn answer(mut t: Terminal, line: std.bytes.Bytes) -> str {
+    let request = try { std.json.decode<Request>(line.to_str()?)? } catch {
+        std.Malformed { .. } => { return "{\"error\":\"invalid_utf8\"}" }
+        std.json.Bad { .. } => { return "{\"error\":\"invalid_request\"}" }
+    }
+    response(mut t, request)
+}
+
+priv fn write_response(mut message: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    message.push("\n")
+    std.sys.Stdio.write_out(message)?
+}
+
+fn session_loop(mut t: Terminal) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.with_capacity(16384)
+    let line = std.bytes.Bytes.with_capacity(512)
+    let dropping = false
+    while std.sys.Stdio.read_in(mut input)? > 0 {
+        for b in input.view_of() {
+            if b == 10 {
+                let message = if dropping { "{\"error\":\"request_too_large\"}" } else { answer(mut t, line) }
+                write_response(mut message)?
+                line.clear()
+                dropping = false
+            } else if line.len() >= 65536 { dropping = true }
+            else { line.push_byte(b) }
+        }
+        input.clear()
+    }
+    if dropping || !line.is_empty() {
+        let message = "{\"error\":\"incomplete_request\"}"
+        write_response(mut message)?
+    }
+}

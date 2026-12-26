@@ -1,0 +1,168 @@
+namespace ichor
+
+@derive(Copy, Eq)
+enum ParserMode { Ground, Escape, Csi, IgnoreCsi, Osc, StringBody }
+
+struct Parser {
+    params: [u64; 32] = [0; 32],
+    count: u64 = 0,
+    prefix: u8 = 0,
+    intermediate: u8 = 0,
+
+    mode: ParserMode = .Ground,
+    string_esc: bool = false,
+    remaining: u8 = 0,
+    scalar: u32 = 0,
+    minimum: u32 = 0,
+}
+
+@derive(Copy, Eq)
+enum Action {
+    None,
+    Print { scalar: u32 },
+    Control { byte: u8 },
+    Escape { final_byte: u8 },
+    Csi { final_byte: u8 },
+}
+
+/// True when a run of printable ASCII (0x20..0x7e inclusive) can bypass step.
+fn Parser.is_ground(p: Parser) -> bool {
+    p.mode == .Ground && p.remaining == 0
+}
+
+// Called only for non-ASCII bytes. Only valid leads can start a new scalar.
+priv fn Parser.utf8(mut p: Parser, b: u8) -> Action {
+    if b < 0xc0 {
+        if p.remaining == 0 { return .Print(0xfffd) }
+        p.scalar = p.scalar * 64 + (b - 0x80).to_u32()
+        p.remaining -= 1
+        if p.remaining != 0 { return .None }
+        let s = p.scalar
+        if s < p.minimum || (s >= 0xd800 && s <= 0xdfff) || s > 0x10ffff {
+            return .Print(0xfffd)
+        }
+        return .Print(s)
+    }
+
+    let interrupted = p.remaining != 0
+    if b < 0xc2 || b > 0xf4 {
+        p.remaining = 0
+        return .Print(0xfffd)
+    }
+    if b < 0xe0 {
+        p.scalar = (b - 0xc0).to_u32()
+        p.minimum = 0x80
+        p.remaining = 1
+    } else if b < 0xf0 {
+        p.scalar = (b - 0xe0).to_u32()
+        p.minimum = 0x800
+        p.remaining = 2
+    } else {
+        p.scalar = (b - 0xf0).to_u32()
+        p.minimum = 0x10000
+        p.remaining = 3
+    }
+    if interrupted { return .Print(0xfffd) }
+    .None
+}
+
+// The first byte of ST may be split across calls. A stray ESC stays in
+// the payload, even if followed by another sequence introducer.
+priv fn Parser.string_byte(mut p: Parser, b: u8) -> Action {
+    if (p.string_esc && b == '\\') || (p.mode == .Osc && b == 7) {
+        p.mode = .Ground
+    }
+    p.string_esc = b == 0x1b
+    .None
+}
+
+priv fn Parser.escape_byte(mut p: Parser, b: u8) -> Action {
+    if b < 0x30 {
+        p.intermediate = b
+        return .None
+    }
+    if p.intermediate == 0 {
+        if b == '[' {
+            p.mode = .Csi
+            return .None
+        }
+        if b == ']' || b == 'P' || b == '_' || b == '^' || b == 'X' {
+            p.mode = if b == ']' { .Osc } else { .StringBody }
+            return .None
+        }
+    }
+    p.mode = .Ground
+    .Escape(b)
+}
+
+// Only params[..count] are active. No parameters gives count 0 and
+// params[0] == 0. Each explicit empty field contributes one zero.
+priv fn Parser.csi_byte(mut p: Parser, b: u8) -> Action {
+    if b >= 0x40 {
+        let ignored = p.mode == .IgnoreCsi
+        p.mode = .Ground
+        if ignored { return .None }
+        return .Csi(b)
+    }
+    if p.mode == .IgnoreCsi { return .None }
+    if b < 0x30 {
+        p.intermediate = b
+        return .None
+    }
+    if p.intermediate != 0 {
+        p.mode = .IgnoreCsi
+    } else if b <= '9' {
+        if p.count == 0 { p.count = 1 }
+        let i = p.count - 1
+        let value = p.params[i] * 10 + (b - '0').to_u64()
+        p.params[i] = if value > 65535 { 65535 } else { value }
+    } else if b == ';' && p.count < 32 {
+        if p.count == 0 { p.count = 1 }
+        p.params[p.count] = 0
+        p.count += 1
+    } else if b >= 0x3c && p.count == 0 && p.prefix == 0 {
+        p.prefix = b
+    } else {
+        // Colon, misplaced private marker, or a 33rd parameter.
+        p.mode = .IgnoreCsi
+    }
+    .None
+}
+
+priv fn Parser.clear_fields(mut p: Parser) {
+    p.count = 0
+    p.params[0] = 0
+    p.prefix = 0
+    p.intermediate = 0
+}
+
+/// Consumes one byte. Inspect count, params, prefix and intermediate on
+/// Csi or Escape before feeding the next byte.
+fn Parser.step(mut p: Parser, b: u8) -> Action {
+    if b == 0x18 || b == 0x1a {
+        p.mode = .Ground
+        p.remaining = 0
+        p.string_esc = false
+        p.clear_fields()
+        return .None
+    }
+    if p.mode is .Osc | .StringBody { return p.string_byte(b) }
+    if b >= 0x80 {
+        if p.mode == .Ground { return p.utf8(b) }
+        return .None
+    }
+
+    // With one action per byte, an ASCII interruption displaces a
+    // truncated scalar. Always process the interrupting byte itself.
+    p.remaining = 0
+    if b == 0x1b {
+        p.mode = .Escape
+        p.clear_fields()
+        return .None
+    }
+    if b < 0x20 { return .Control(b) }
+    if b == 0x7f { return .None }
+    if p.mode == .Ground { return .Print(b.to_u32()) }
+    if p.mode == .Escape { return p.escape_byte(b) }
+    p.csi_byte(b)
+}

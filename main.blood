@@ -1,0 +1,88 @@
+namespace ichor
+
+priv const HELP: str = "Usage: ichor [--cols 1..1024] [--rows 1..512] [--history 0..100000] [--json | --stream | --session]\nRead terminal output on stdin. Print the final screen as text or JSON.\n--stream writes a JSON snapshot followed by changed rows on each read.\n--session reads newline-delimited JSON commands instead of raw bytes.\n--history sets a scrollback limit, additionally capped at 2097152 cells.\n"
+
+@derive(Copy)
+priv struct Options {
+    cols: u64 = 80
+    rows: u64 = 24
+    history: u64 = 1200
+    json: bool = false
+    stream: bool = false
+    session: bool = false
+    help: bool = false
+}
+
+priv fn options(args: Vec<str>) -> Option<Options> {
+    let opt = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let key = args[i]
+        if key == "--help" || key == "-h" { opt.help = true }
+        else if key == "--session" { opt.session = true }
+        else if key == "--json" { opt.json = true }
+        else if key == "--stream" { opt.stream = true }
+        else {
+            i += 1
+            if i >= args.len() { return .None }
+            let n = try { std.num.parse_u64(args[i])? } catch {
+                std.Malformed { .. } => { return .None }
+                std.Overflow { .. } => { return .None }
+            }
+            if key == "--cols" && n > 0 && n <= MAX_COLS { opt.cols = n }
+            else if key == "--rows" && n > 0 && n <= MAX_ROWS { opt.rows = n }
+            else if key == "--history" && n <= MAX_HISTORY { opt.history = n }
+            else { return .None }
+        }
+        i += 1
+    }
+    if (opt.json && opt.stream) || (opt.session && (opt.json || opt.stream)) { return .None }
+    .Some(opt)
+}
+
+priv fn emit(t: Terminal, since: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let frame = std.json.encode(t.frame(since))
+    frame.push("\n")
+    std.sys.Stdio.write_out(frame)?
+}
+
+priv fn replay(opt: Options) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if opt.help {
+        std.sys.Stdio.write_out(HELP)?
+        return
+    }
+    let t = Terminal.new(opt.cols, opt.rows, opt.history)
+    if opt.session { session_loop(mut t)?; return }
+    let data = std.bytes.Bytes.with_capacity(16384)
+    let since: u64 = 0
+    while std.sys.Stdio.read_in(mut data)? > 0 {
+        t.feed(data)
+        data.clear()
+        if opt.stream {
+            emit(t, since)?
+            since = t.revision()
+        }
+    }
+    t.finish()
+    if opt.json || opt.stream {
+        if t.revision() != since { emit(t, since)? }
+    } else {
+        std.sys.Stdio.write_out(t.text())?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let .Some(opt) = options(std.os.args()) else {
+            std.sys.Stdio.eprintln(HELP)
+            return 2u8
+        }
+        try { replay(opt)? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("ichor: input or output failed")
+                return 1u8
+            }
+        }
+        0u8
+    }
+}

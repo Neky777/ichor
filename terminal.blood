@@ -1,0 +1,168 @@
+namespace ichor
+
+@derive(Copy)
+struct Modes { wrap: bool = true, insert: bool = false }
+
+// Session and renderer lifetimes are deliberately outside the emulator.
+// A revision is local to a single Terminal. Zero requests a full snapshot.
+pub struct Terminal {
+    priv parser: Parser = Parser {}
+    priv screen: Grid
+    priv primary: Option<Grid> = .None
+    priv modes: Modes = Modes {}
+    priv show_cursor: bool = true
+    priv history_limit: u64
+    priv rev: u64 = 1
+}
+
+pub const MAX_COLS: u64 = 1024
+pub const MAX_ROWS: u64 = 512
+pub const MAX_HISTORY: u64 = 100000
+const HISTORY_CELLS: u64 = 2097152
+
+pub fn Terminal.new(cols: u64, rows: u64, history: u64) -> Terminal {
+    let width = std.num.clamp(cols, 1, MAX_COLS)
+    let height = std.num.clamp(rows, 1, MAX_ROWS)
+    let limit = std.num.min(history, MAX_HISTORY)
+    Terminal {
+        screen: Grid.new(width, height, std.num.min(limit, HISTORY_CELLS / width))
+        history_limit: limit
+    }
+}
+
+pub fn Terminal.cols(t: Terminal) -> u64 { t.screen.cols }
+pub fn Terminal.rows(t: Terminal) -> u64 { t.screen.rows }
+pub fn Terminal.cursor_x(t: Terminal) -> u64 { t.screen.cursor.x }
+pub fn Terminal.cursor_y(t: Terminal) -> u64 { t.screen.cursor.y }
+pub fn Terminal.cursor_visible(t: Terminal) -> bool { t.show_cursor }
+pub fn Terminal.alternate(t: Terminal) -> bool { t.primary.is_some() }
+pub fn Terminal.revision(t: Terminal) -> u64 { t.rev }
+pub fn Terminal.history_len(t: Terminal) -> u64 { t.screen.lines.len() - t.rows() }
+
+pub fn Terminal.cell(t: Terminal, x: u64, y: u64) -> Option<Cell> {
+    if x >= t.cols() || y >= t.rows() { return .None }
+    .Some(t.screen.lines[t.screen.visible(y)].cells[x])
+}
+
+// First attach, buffer switches, resizes and scrolling invalidate row positions.
+pub fn Terminal.needs_snapshot(t: Terminal, since: u64) -> bool {
+    since < t.screen.scrolled || since > t.rev
+}
+
+pub fn Terminal.changed(t: Terminal, y: u64, since: u64) -> bool {
+    if y >= t.rows() { return false }
+    t.needs_snapshot(since) || t.screen.lines[t.screen.visible(y)].changed > since
+}
+
+priv fn Terminal.reset(mut t: Terminal) {
+    let rev = t.rev
+    let cols = t.cols()
+    let rows = t.rows()
+    let limit = t.history_limit
+    t = Terminal.new(cols, rows, limit)
+    t.rev = rev
+    t.screen.scrolled = rev
+}
+
+priv fn Terminal.switch_screen(mut t: Terminal, enter: bool) {
+    if t.alternate() == enter { return }
+    if enter {
+        let next = Grid.new(t.cols(), t.rows(), 0)
+        t.primary = .Some(move t.screen)
+        t.screen = move next
+    } else {
+        let old = move t.primary
+        t.primary = .None
+        if move old is .Some(grid) { t.screen = move grid }
+    }
+    t.screen.scrolled = t.rev
+}
+
+priv fn Terminal.control(mut t: Terminal, b: u8) {
+    let x = t.cursor_x()
+    let y = t.cursor_y()
+    match b {
+        8 => t.screen.at(back(x, 1), y),
+        9 => t.screen.at(8 * (x / 8 + 1), y),
+        10 | 11 | 12 => t.screen.linefeed(t.rev),
+        13 => t.screen.at(0, y),
+        _ => {}
+    }
+}
+
+priv fn Terminal.escape(mut t: Terminal, b: u8) {
+    if t.parser.intermediate != 0 { return }
+    match b {
+        '7' => t.screen.saved = t.screen.cursor,
+        '8' => t.screen.cursor = t.screen.saved,
+        'D' => t.screen.linefeed(t.rev),
+        'E' => {
+            t.screen.cursor.x = 0
+            t.screen.linefeed(t.rev)
+        }
+        'M' => t.screen.reverse_index(t.rev),
+        'c' => t.reset(),
+        _ => {}
+    }
+}
+
+priv fn Terminal.csi(mut t: Terminal, b: u8) {
+    if t.parser.intermediate != 0 { return }
+    if b == 'h' || b == 'l' {
+        let enabled = b == 'h'
+        let count = t.parser.count
+        for i in 0..count {
+            let p = t.parser.params[i]
+            if t.parser.prefix == '?' {
+                match p {
+                    7 => {
+                        t.modes.wrap = enabled
+                        t.screen.cursor.pending = false
+                    }
+                    25 => t.show_cursor = enabled,
+                    1049 => t.switch_screen(enabled),
+                    _ => {}
+                }
+            } else if t.parser.prefix == 0 && p == 4 { t.modes.insert = enabled }
+        }
+    } else if t.parser.prefix == 0 {
+        t.screen.command(b, t.parser.params[..t.parser.count], t.rev)
+    }
+}
+
+pub fn Terminal.feed(mut t: Terminal, data: [u8]) {
+    if data.len() == 0 { return }
+    t.rev += 1
+    let i: u64 = 0
+    while i < data.len() {
+        let byte = data[i]
+        if byte >= 32 && byte <= 126 && t.parser.is_ground() && t.modes.wrap && !t.modes.insert {
+            i += t.screen.put_ascii(data[i..], t.rev)
+            continue
+        }
+        i += 1
+        if byte < 128 && t.parser.remaining != 0 {
+            t.screen.put(0xfffd, 1, t.modes, t.rev)
+        }
+        let action = t.parser.step(byte)
+        match action {
+            .None => {}
+            .Print(cp) => {
+                // A decoded C1 control never belongs in exported text.
+                if cp < 127 || cp > 159 { t.screen.put(cp, cell_width(cp), t.modes, t.rev) }
+            }
+            .Control(b) => t.control(b),
+            .Escape(b) => t.escape(b),
+            .Csi(b) => t.csi(b)
+        }
+    }
+}
+
+/// Signal EOF once. Do not flush partially received characters between reads.
+pub fn Terminal.finish(mut t: Terminal) {
+    if t.parser.remaining != 0 {
+        t.rev += 1
+        t.screen.put(0xfffd, 1, t.modes, t.rev)
+    }
+    t.parser = Parser {}
+}

@@ -1,0 +1,57 @@
+namespace ichor
+
+priv fn resized_cursor(c: Cursor, dropped: u64, width: u64, height: u64) -> Cursor {
+    Cursor {
+        x: std.num.min(c.x, width - 1)
+        y: std.num.min(back(c.y, dropped), height - 1)
+        pen: c.pen
+    }
+}
+
+// Preserve physical rows. When shrinking, move just enough rows into
+// scrollback to keep the cursor visible. Never cut a wide cell in half.
+fn Grid.resized(g: Grid, width: u64, height: u64, limit: u64, rev: u64) -> Grid {
+    let dropped = back(g.cursor.y + 1, height)
+    let first_visible = g.lines.len() - g.rows + dropped
+    let history = std.num.min(limit, first_visible)
+    let start = first_visible - history
+    let count = history + height
+    let lines = Vec.with_capacity<Row>(count)
+    for i in 0..count {
+        let row = Row.blank(width, Style {}, rev)
+        if start + i < g.lines.len() {
+            let old = g.index(start + i)
+            let n = std.num.min(g.cols, width)
+            if n < g.cols && g.lines[old].cells[n].scalar == 0 { n -= 1 }
+            for j in 0..n { row.cells[j] = g.lines[old].cells[j] }
+        }
+        lines.push(move row)
+    }
+    Grid {
+        cols: width
+        rows: height
+        limit
+        lines: move lines
+        cursor: resized_cursor(g.cursor, dropped, width, height)
+        saved: resized_cursor(g.saved, dropped, width, height)
+        bottom: height - 1
+        scrolled: rev
+    }
+}
+
+/// Resize both buffers. Dimensions use the same bounds as Terminal.new.
+/// Width changes clip or pad physical rows. Logical reflow is deferred.
+pub fn Terminal.resize(mut t: Terminal, cols: u64, rows: u64) {
+    let width = std.num.clamp(cols, 1, MAX_COLS)
+    let height = std.num.clamp(rows, 1, MAX_ROWS)
+    if width == t.cols() && height == t.rows() { return }
+    t.rev += 1
+    let limit = std.num.min(t.history_limit, HISTORY_CELLS / width)
+    if t.primary is .Some(g) {
+        let main = g.resized(width, height, limit, t.rev)
+        t.primary = .Some(move main)
+        t.screen = t.screen.resized(width, height, 0, t.rev)
+    } else {
+        t.screen = t.screen.resized(width, height, limit, t.rev)
+    }
+}

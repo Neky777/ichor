@@ -1,0 +1,103 @@
+namespace ichor
+
+test "replay is invariant under every single split point" {
+    let seq = "\x1b[1;32m✓ ready\x1b[0m\r\nИван 中\x1b]52;c;ignore\x07\r\nold\r\x1b[Knew"
+    let whole = Terminal.new(18, 4, 2)
+    whole.feed(seq)
+    assert whole.line(0) == Option.Some("✓ ready")
+    assert whole.line(1) == Option.Some("Иван 中")
+    assert whole.line(2) == Option.Some("new")
+    let raw = std.bytes.of_str(seq)
+    for at in 0..=raw.len() {
+        let t = Terminal.new(18, 4, 2)
+        t.feed(raw[..at])
+        t.feed(raw[at..])
+        assert t.cursor_x() == whole.cursor_x() && t.cursor_y() == whole.cursor_y()
+        for y in 0..4 {
+            for x in 0..18 { assert t.cell(x, y) == whole.cell(x, y) }
+        }
+    }
+}
+
+test "deltas are independent per consumer and include cursor-only changes" {
+    let t = Terminal.new(10, 3, 0)
+    let start = t.revision()
+    assert t.frame(0).lines.len() == 3
+    t.feed("one")
+    let first = t.revision()
+    t.feed("\x1b[3;1Htwo")
+    let second = t.revision()
+    assert t.frame(start).lines.len() == 2
+    let delta = t.frame(first)
+    assert delta.lines.len() == 1 && delta.lines[0].y == 2 && delta.lines[0].text == "two"
+    t.feed("\x1b[?25l\r")
+    let cursor = t.frame(second)
+    assert !cursor.cursor_visible && cursor.cursor_x == 0 && cursor.lines.len() == 0
+    assert t.frame(500).base == 0
+    t.feed("\n")
+    assert t.frame(second).base == 0
+}
+
+test "scrollback rolls over and survives alternate screen and resize" {
+    let t = Terminal.new(6, 3, 2)
+    t.feed("a\r\nb\r\nc\r\nd\r\ne\r\nf")
+    assert t.history_len() == 2 && t.history(0) == Option.Some("b") && t.history(1) == Option.Some("c")
+    let prev = t.revision()
+    t.feed("\x1b[?1049hA\r\nB\r\nC\r\nD")
+    assert t.alternate() && t.history_len() == 0 && t.line(0) == Option.Some("B")
+    t.resize(4, 2)
+    assert t.line(0) == Option.Some("C")
+    t.feed("\x1b[?1049l")
+    assert !t.alternate() && t.needs_snapshot(prev)
+    assert t.history(0) == Option.Some("c") && t.history(1) == Option.Some("d")
+    assert t.line(0) == Option.Some("e") && t.line(1) == Option.Some("f")
+    t.feed("\x1b[3J")
+    assert t.history_len() == 0 && t.line(1) == Option.Some("f")
+}
+
+test "wide cells, combining marks and pending wrap" {
+    let t = Terminal.new(4, 2, 2)
+    t.feed("ab中")
+    assert t.cursor_y() == 0 && t.cursor_x() == 3
+    t.feed("é")
+    assert t.line(1) == Option.Some("é") && t.cursor_x() == 1
+    t.resize(3, 2)
+    assert t.line(0) == Option.Some("ab")
+    t.feed("\x1b[1;1H中\x1b[1;2HX")
+    assert t.line(0) == Option.Some(" X")
+    t.resize(1, 1)
+    t.feed("中\r\nR")
+    assert t.line(0) == Option.Some("R")
+}
+
+test "partial scroll margins preserve outer rows and history" {
+    let t = Terminal.new(8, 4, 4)
+    t.feed("TOP\r\n111\r\n222\r\nBASE")
+    t.feed("\x1b[2;3r\x1b[3;1H\n333")
+    assert t.line(0) == Option.Some("TOP") && t.line(1) == Option.Some("222")
+    assert t.line(2) == Option.Some("333") && t.line(3) == Option.Some("BASE")
+    assert t.history_len() == 0
+    t.feed("\x1b[2;1H\x1bM")
+    assert t.line(1) == Option.Some("") && t.line(2) == Option.Some("222")
+}
+
+test "insert delete erase and terminal reset" {
+    let t = Terminal.new(10, 2, 2)
+    t.feed("abcdef\r\x1b[2C\x1b[2@XY")
+    assert t.line(0) == Option.Some("abXYcdef")
+    t.feed("\x1b[2P\x1b[1X")
+    assert t.line(0) == Option.Some("abXY f")
+    t.feed("\x1b[999999999;99999H!")
+    assert t.cursor_x() == 9 && t.cursor_y() == 1
+    t.feed("\x1bc")
+    assert t.line(0) == Option.Some("") && t.cursor_x() == 0 && t.cursor_y() == 0
+}
+
+test "unfinished UTF-8 input is retained across feeds and closed once at EOF" {
+    let t = Terminal.new(10, 2, 0)
+    t.feed([0xe2, 'x', 0xc3])
+    assert t.line(0) == Option.Some("�x")
+    t.finish()
+    t.finish()
+    assert t.line(0) == Option.Some("�x�")
+}

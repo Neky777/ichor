@@ -1,0 +1,5 @@
+Package {
+    name: "ichor"
+    version: "0.1.0-dev"
+    entry: "ichor.main"
+}

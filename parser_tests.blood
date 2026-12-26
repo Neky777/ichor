@@ -1,0 +1,176 @@
+namespace ichor
+
+test "parser printable ASCII and C0" {
+    let p = Parser {}
+    assert p.is_ground()
+    assert p.step('a') == Action.Print(97)
+    assert p.step(0) == Action.Control(0)
+    assert p.step(13) == Action.Control(13)
+    assert p.step(0x7f) == Action.None
+}
+
+// Every byte of a partial sequence or ignored payload must be silent.
+fn expect_silent(mut p: Parser, bytes: [u8]) needs { std.test.Asserts } {
+    for b in bytes { assert p.step(b) == Action.None }
+}
+
+test "parser UTF-8 splits and independent state" {
+    let p = Parser {}
+    let q = Parser {}
+    assert p.step(0xf0) == Action.None
+    assert !p.is_ground()
+    assert q.step(0xc2) == Action.None
+    assert p.step(0x9f) == Action.None
+    assert q.step(0xa2) == Action.Print(0xa2)
+    assert q.is_ground()
+    assert p.step(0x98) == Action.None
+    assert !p.is_ground()
+    assert p.step(0x80) == Action.Print(0x1f600)
+    assert p.is_ground()
+    expect_silent(mut p, [0xe2, 0x82])
+    assert p.step(0xac) == Action.Print(0x20ac)
+    expect_silent(mut p, [0xf4, 0x8f, 0xbf])
+    assert p.step(0xbf) == Action.Print(0x10ffff)
+}
+
+test "parser rejects invalid leads overlong scalars surrogates and out of range" {
+    let p = Parser {}
+    assert p.step(0x80) == Action.Print(0xfffd)
+    assert p.step(0xc0) == Action.Print(0xfffd)
+    assert p.step(0xf5) == Action.Print(0xfffd)
+    expect_silent(mut p, [0xe0, 0x80])
+    assert p.step(0xaf) == Action.Print(0xfffd)
+    expect_silent(mut p, [0xed, 0xa0])
+    assert p.step(0x80) == Action.Print(0xfffd)
+    expect_silent(mut p, [0xf4, 0x90, 0x80])
+    assert p.step(0x80) == Action.Print(0xfffd)
+    assert p.is_ground()
+}
+
+test "parser interrupted UTF-8 preserves ASCII controls ESC and new leads" {
+    let p = Parser {}
+    expect_silent(mut p, [0xe2, 0x82])
+    assert p.step('A') == Action.Print(65)
+    assert p.step(0x82) == Action.Print(0xfffd)
+    assert p.step(0xc2) == Action.None
+    assert p.step(10) == Action.Control(10)
+    expect_silent(mut p, [0xf0, 0x1b, '['])
+    assert p.step('m') == Action.Csi('m')
+    assert p.step(0xe0) == Action.None
+    assert p.step(0xc3) == Action.Print(0xfffd)
+    assert p.step(0xa9) == Action.Print(0xe9)
+}
+
+test "parser ESC intermediates C0 and restart" {
+    let p = Parser {}
+    assert p.step(0x1b) == Action.None
+    assert !p.is_ground()
+    assert p.step('7') == Action.Escape('7')
+    assert p.intermediate == 0
+    expect_silent(mut p, [0x1b, ' ', '('])
+    assert p.step(8) == Action.Control(8)
+    assert p.step('[') == Action.Escape('[')
+    assert p.intermediate == '('
+    assert p.is_ground()
+    expect_silent(mut p, [0x1b, '[', '?', '1', ' ', 0x1b])
+    assert p.step('D') == Action.Escape('D')
+    assert p.count == 0 && p.prefix == 0 && p.intermediate == 0
+}
+
+test "parser CSI fields empty parameters private prefix and intermediate" {
+    let p = Parser {}
+    expect_silent(mut p, [0x1b, '[', '?'])
+    assert !p.is_ground()
+    expect_silent(mut p, b"25;10")
+    assert p.step(10) == Action.Control(10)
+    expect_silent(mut p, b"49")
+    assert p.step('h') == Action.Csi('h')
+    assert p.prefix == '?' && p.intermediate == 0
+    assert p.count == 2 && p.params[0] == 25 && p.params[1] == 1049
+    assert p.is_ground()
+    expect_silent(mut p, [0x1b, '['])
+    expect_silent(mut p, b">;;7; $")
+    assert p.step('p') == Action.Csi('p')
+    assert p.prefix == '>' && p.intermediate == '$'
+    assert p.count == 4 && p.params[0] == 0 && p.params[1] == 0
+    assert p.params[2] == 7 && p.params[3] == 0
+    expect_silent(mut p, [0x1b, '['])
+    assert p.step('m') == Action.Csi('m')
+    assert p.count == 0 && p.params[0] == 0
+    assert p.prefix == 0 && p.intermediate == 0
+}
+
+test "parser CSI saturates and accepts exactly 32 fields" {
+    let p = Parser {}
+    expect_silent(mut p, [0x1b, '['])
+    expect_silent(mut p, b"65534;65535;65536;")
+    for i in 0..1000 { assert p.step('9') == Action.None }
+    for i in 0..28 { expect_silent(mut p, b";1") }
+    assert p.step('m') == Action.Csi('m')
+    assert p.count == 32 && p.params[31] == 1
+    assert p.params[0] == 65534 && p.params[1] == 65535
+    assert p.params[2] == 65535 && p.params[3] == 65535
+}
+
+test "parser discards oversized and malformed CSI through final" {
+    let p = Parser {}
+    expect_silent(mut p, [0x1b, '['])
+    for i in 0..32 { assert p.step(';') == Action.None }
+    expect_silent(mut p, b"88m")
+    assert p.is_ground()
+    expect_silent(mut p, [0x1b, '['])
+    expect_silent(mut p, b"38:2:0:0:0m")
+    expect_silent(mut p, [0x1b, '['])
+    expect_silent(mut p, b"1?2h")
+    expect_silent(mut p, [0x1b, '['])
+    expect_silent(mut p, b" 5q")
+    assert p.step('!') == Action.Print(33)
+    expect_silent(mut p, [0x1b, '[', '2'])
+    assert p.step('J') == Action.Csi('J')
+    assert p.count == 1 && p.params[0] == 2
+}
+
+test "parser OSC consumes payload until BEL or split ST" {
+    let p = Parser {}
+    expect_silent(mut p, [0x1b, ']'])
+    expect_silent(mut p, b"0;title")
+    expect_silent(mut p, [10, 0x1b, '[', '2', 'J', 0xff, 0x1b, 7])
+    assert p.is_ground()
+    assert p.step('A') == Action.Print(65)
+    expect_silent(mut p, [0x1b, ']', 'x', 0x1b])
+    assert !p.is_ground()
+    assert p.step('\\') == Action.None
+    assert p.is_ground()
+}
+
+test "parser DCS APC PM SOS swallow BEL and embedded sequences until ST" {
+    let p = Parser {}
+    let kinds: [u8; 4] = b"P_^X"
+    for kind in kinds {
+        expect_silent(mut p, [0x1b, kind])
+        expect_silent(mut p, [0x1b, ']', 7, 13, 0x1b, '[', '?', '1', 'h'])
+        expect_silent(mut p, [0xc2, 0x9c, 'x', 0x1b, 0x1b])
+        assert !p.is_ground()
+        assert p.step('\\') == Action.None
+        assert p.is_ground()
+        assert p.step('B') == Action.Print(66)
+    }
+}
+
+test "parser CAN and SUB cancel partial sequences and string terminators" {
+    let p = Parser {}
+    let cancel_bytes: [u8; 2] = [0x18, 0x1a]
+    for cancel in cancel_bytes {
+        expect_silent(mut p, [0x1b, '[', '?', '1', ' ', cancel])
+        assert p.is_ground() && p.count == 0 && p.params[0] == 0
+        assert p.prefix == 0 && p.intermediate == 0
+        assert p.step('m') == Action.Print(109)
+        expect_silent(mut p, [0x1b, 'P', 0x1b, cancel])
+        assert p.is_ground()
+        expect_silent(mut p, [0x1b, ']', '\\', 'a', cancel])
+        assert p.step('Z') == Action.Print(90)
+        expect_silent(mut p, [0xf0, cancel])
+        assert p.is_ground()
+        assert p.step(0x80) == Action.Print(0xfffd)
+    }
+}
