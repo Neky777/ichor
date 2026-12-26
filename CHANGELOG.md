@@ -1,5 +1,11 @@
 # Changelog
 
+## Standalone macOS Preview 1 · ICHOR 0.8
+
+- Build [ICHOR.app](docs/standalone.md) with `make app`. Open independent shells in native tabs and windows, choose a folder, find text and adjust text size. The app has English and Russian menus.
+- Check for foreground commands across tabs before quitting. Cancel keeps the shells running. A nonzero shell exit leaves its last screen available to copy.
+- Exercise isolated PTYs and the AppKit window lifecycle with `make app-check`. The embedded engine and NEKYIA integration are unchanged.
+
 ## 0.8.0-dev · NEKYIA Alpha 26–35
 
 - During continuous output, let a cursor change or a change on the input row submit an early frame. Display only events received from the PTY. Keep display synchronization enabled.
