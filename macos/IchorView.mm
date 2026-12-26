@@ -333,7 +333,12 @@ static NSUInteger users;
     [self invalidateFrame];
 }
 - (void)scrollWheel:(NSEvent *)event {
-    if (fabs(event.scrollingDeltaX) > fabs(event.scrollingDeltaY)) { [super scrollWheel:event]; return; }
+    // In a host pane the responder chain can lead straight back to the
+    // control that forwarded this event. Only standalone views may bubble it.
+    if (fabs(event.scrollingDeltaX) > fabs(event.scrollingDeltaY)) {
+        if (!self.inputTarget) [super scrollWheel:event];
+        return;
+    }
     CGFloat height = self.bounds.size.height / _port.rows;
     if (event.phase == NSEventPhaseBegan || _remainder * event.scrollingDeltaY < 0) _remainder = 0;
     _remainder += event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1.0 / MAX(1, height) : 3.);
@@ -420,7 +425,8 @@ static NSUInteger users;
     if (event.modifierFlags & NSEventModifierFlagCommand) {
         if (event.keyCode == kVK_UpArrow) { _port.scroll(100000); [self invalidateFrame]; return; }
         if (event.keyCode == kVK_DownArrow) { [self followOutput]; return; }
-        if (![self performKeyEquivalent:event]) [super keyDown:event];
+        // The host has already offered the shortcut to its menus.
+        if (!self.inputTarget && ![self performKeyEquivalent:event]) [super keyDown:event];
         return;
     }
     if (self.hasMarkedText) { [(self.inputTarget ?: self) interpretKeyEvents:@[event]]; return; }

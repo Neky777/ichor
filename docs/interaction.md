@@ -6,7 +6,7 @@ The standalone shell and the [NEKYIA integration](https://github.com/Neky777/nek
 
 Use `configureFont:cellSize:` to match the host grid in points. The Metal atlas follows the backing scale. Any partial cell at the edge stays in the margin. The optional `projectColor` block maps SGR values to RGB for display only. Its third argument is true for backgrounds eligible for adjustment. Repeated runs share the projection. Equal foreground and background pairs stay hidden.
 
-If a host owns the first responder, set `inputTarget` and forward keyboard, composition, mouse and wheel events to the view. Write `sendInput` bytes to the PTY exactly once. Forward focus changes with `updateFocus`. The view also observes window activation. `firstFrame` fires once after a successful Metal completion. Font masks use system smoothing at the current backing scale. The active cursor fills its cell and the inactive cursor has an outline.
+If a host owns the first responder, set `inputTarget` and forward keyboard, composition, mouse and wheel events to the view. Write `sendInput` bytes to the PTY exactly once. For an embedded view, the host owns horizontal gestures and unclaimed Command shortcuts. ICHOR consumes vertical scrolling locally or sends a mouse report. It must never return a forwarded event to the same responder chain. Forward focus changes with `updateFocus`. The view also observes window activation. `firstFrame` fires once after a successful Metal completion. Font masks use system smoothing at the current backing scale. The active cursor fills its cell and the inactive cursor has an outline.
 
 ### Terminal protocols
 

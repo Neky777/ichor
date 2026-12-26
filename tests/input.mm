@@ -1,9 +1,58 @@
 #import "IchorView.h"
 #include <cassert>
+
+// Model a host that forwards input to its display. Stop after one round
+// trip so the original bug fails the test without overflowing the stack.
+@interface ForwardingHost : NSView
+@property (weak) IchorView *display;
+@property (nonatomic) int wheelCalls;
+@property (nonatomic) int keyCalls;
+@end
+@implementation ForwardingHost
+- (void)scrollWheel:(NSEvent *)event {
+    if (++_wheelCalls == 1) [self.display scrollWheel:event];
+}
+- (void)keyDown:(NSEvent *)event {
+    if (++_keyCalls == 1) [self.display keyDown:event];
+}
+@end
+
+static bool routesOnce() {
+    ForwardingHost *host = [ForwardingHost new];
+    IchorView *view = [[IchorView alloc] initWithColumns:24 rows:4 history:10];
+    assert(view && [view feed:[@"1\r\n2\r\n3\r\n4\r\n5\r\n6" dataUsingEncoding:NSUTF8StringEncoding]]);
+    [host addSubview:view];
+    host.display = view;
+    view.inputTarget = host;
+    auto wheel = ^(int dx, int dy) {
+        CGEventRef raw = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitPixel, 2, dy, dx);
+        NSEvent *event = [NSEvent eventWithCGEvent:raw];
+        CFRelease(raw);
+        assert(event && event.scrollingDeltaX == dx && event.scrollingDeltaY == dy);
+        host.wheelCalls = 0;
+        [host scrollWheel:event];
+        return host.wheelCalls;
+    };
+    int horizontal = wheel(60, 0);
+    int diagonal = wheel(-40, 4);
+    assert(view.historyOffset == 0);
+    int vertical = wheel(2, 80);
+    assert(view.historyOffset == 2);
+    [view followOutput];
+    NSEvent *key = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:NSEventModifierFlagCommand timestamp:0 windowNumber:0 context:nil
+        characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
+    [host keyDown:key];
+    printf("Embedded host calls: horizontal %d, diagonal %d, vertical %d, unclaimed Command %d\n",
+           horizontal, diagonal, vertical, host.keyCalls);
+    return horizontal == 1 && diagonal == 1 && vertical == 1 && host.keyCalls == 1;
+}
+
 int main() {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        if (!routesOnce()) return 2;
         IchorView *v = [[IchorView alloc] initWithColumns:24 rows:4 history:6];
         assert(v && [v prepareDisplay] && !v.hasSelection);
         assert([v feed:[@"é 京都 👩🏽‍💻" dataUsingEncoding:NSUTF8StringEncoding]]);

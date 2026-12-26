@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased · NEKYIA Alpha 11–13
+## Unreleased · NEKYIA Alpha 13.1
+
+- Fixed an AppKit stack overflow when horizontal or diagonal trackpad scrolling reached an embedded terminal. Kept standalone event forwarding intact.
+- Prevented the same loop for unclaimed Command shortcuts. Added a forwarding host test that detects a second delivery before the stack can overflow.
+
+## NEKYIA Alpha 11–13
 
 - Use system font smoothing, a distinct inactive cursor and a monochrome selection. Reset fractional scrolling when direction changes.
 - Handle xterm keys, Kitty disambiguation, input methods, bracketed paste, mouse and focus reports in the embedded view. Parse terminal queries and bounded OSC 0, 2 and 8 metadata in Blood.
