@@ -70,15 +70,7 @@ pub fn snapshot(handle: u64, since: u64, mut view: IchorView, mut cells: [IchorC
     let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
     let rev: u64 = 0
     if cells.len() >= t.cols() * t.rows() && dirty.len() >= t.rows() {
-        view = IchorView {
-            cols: t.cols().to_u32()
-            rows: t.rows().to_u32()
-            cursor_x: t.cursor_x().to_u32()
-            cursor_y: t.cursor_y().to_u32()
-            cursor_visible: if t.cursor_visible() { 1 } else { 0 }
-            alternate: if t.alternate() { 1 } else { 0 }
-            history_rows: t.history_len().to_u32()
-        }
+        view = native_view(t.screen, t.cursor_visible(), t.alternate())
         for y in 0..t.rows() {
             dirty[y] = 0
             if !t.changed(y, since) { continue }
@@ -125,17 +117,37 @@ pub fn terminal_status(handle: u64, mut status: IchorStatus) -> u64 {
     rev
 }
 
+priv fn native_view(g: Grid, visible: bool, alternate: bool) -> IchorView {
+    IchorView {
+        cols: g.cols.to_u32()
+        rows: g.rows.to_u32()
+        cursor_x: g.cursor.x.to_u32()
+        cursor_y: g.cursor.y.to_u32()
+        cursor_visible: if visible { 1 } else { 0 }
+        alternate: if alternate { 1 } else { 0 }
+        history_rows: (g.lines.len() - g.rows).to_u32()
+    }
+}
+
+priv fn native_row(g: Grid, ordinal: u32, mut cells: [IchorCell], rev: u64) -> u64 {
+    if ordinal.to_u64() >= g.lines.len() || cells.len() < g.cols { return 0 }
+    let i = g.index(ordinal.to_u64())
+    for x in 0..g.cols { cells[x] = native_cell(g.lines[i].cell(x)) }
+    rev
+}
+
+priv fn native_cluster(g: Grid, ordinal: u32, column: u32, mut scalars: [u32]) -> u64 {
+    if ordinal.to_u64() >= g.lines.len() || column.to_u64() >= g.cols { return 0 }
+    let i = g.index(ordinal.to_u64())
+    g.lines[i].cluster(column.to_u64(), mut scalars)
+}
+
 // Physical row zero is the oldest retained line. The visible screen follows
 // the history. Use on the owning thread before the next feed or resize.
 @export("ichor_read_row")
 pub fn read_row(handle: u64, ordinal: u32, mut cells: [IchorCell]) -> u64 {
     let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
-    let rev: u64 = 0
-    if ordinal.to_u64() < t.screen.lines.len() && cells.len() >= t.cols() {
-        let i = t.screen.index(ordinal.to_u64())
-        for x in 0..t.cols() { cells[x] = native_cell(t.screen.lines[i].cell(x)) }
-        rev = t.revision()
-    }
+    let rev = native_row(t.screen, ordinal, mut cells, t.revision())
     std.hot.box_put(handle, move t)
     rev
 }
@@ -143,10 +155,89 @@ pub fn read_row(handle: u64, ordinal: u32, mut cells: [IchorCell]) -> u64 {
 @export("ichor_cluster")
 pub fn read_cluster(handle: u64, ordinal: u32, column: u32, mut scalars: [u32]) -> u64 {
     let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let count = native_cluster(t.screen, ordinal, column, mut scalars)
+    std.hot.box_put(handle, move t)
+    count
+}
+
+// Only while the primary grid is hidden. Same ordinal and revision
+// conventions as the active screen. Reading never switches screens.
+@export("ichor_primary_view")
+pub fn primary_view(handle: u64, mut view: IchorView) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let rev: u64 = 0
+    if t.primary is .Some(g) {
+        view = native_view(g, t.primary_cursor_visible, false)
+        rev = t.revision()
+    }
+    std.hot.box_put(handle, move t)
+    rev
+}
+
+@export("ichor_read_primary_row")
+pub fn read_primary_row(handle: u64, ordinal: u32, mut cells: [IchorCell]) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let rev: u64 = 0
+    if t.primary is .Some(g) { rev = native_row(g, ordinal, mut cells, t.revision()) }
+    std.hot.box_put(handle, move t)
+    rev
+}
+
+@export("ichor_primary_cluster")
+pub fn primary_cluster(handle: u64, ordinal: u32, column: u32, mut scalars: [u32]) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
     let count: u64 = 0
-    if ordinal.to_u64() < t.screen.lines.len() && column.to_u64() < t.cols() {
-        let i = t.screen.index(ordinal.to_u64())
-        count = t.screen.lines[i].cluster(column.to_u64(), mut scalars)
+    if t.primary is .Some(g) { count = native_cluster(g, ordinal, column, mut scalars) }
+    std.hot.box_put(handle, move t)
+    count
+}
+
+// Bits 0..4: 1000, 1002, 1003, 1006, 1004. Bits 8..12: kitty flags.
+// Bit 13: DECOM. Keep IchorStatus and IchorView ABI stable.
+@export("ichor_input_modes")
+pub fn input_modes(handle: u64) -> u32 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let flags = t.input | (t.screen.keyboard.flags << 8)
+    if t.screen.cursor.origin { flags = flags | 0x2000 }
+    std.hot.box_put(handle, move t)
+    flags
+}
+
+@export("ichor_drain_replies")
+pub fn drain_replies(handle: u64, mut bytes: [u8]) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let count = t.replies.drain(mut bytes)
+    std.hot.box_put(handle, move t)
+    count
+}
+
+@export("ichor_drain_title")
+pub fn drain_title(handle: u64, mut bytes: [u8]) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let count = t.title.drain(mut bytes)
+    std.hot.box_put(handle, move t)
+    count
+}
+
+// Return the live geometry and cursor without allocating a second cell grid.
+@export("ichor_active_view")
+pub fn active_view(handle: u64, mut view: IchorView) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    view = native_view(t.screen, t.cursor_visible(), t.alternate())
+    let rev = t.revision()
+    std.hot.box_put(handle, move t)
+    rev
+}
+
+// Resolve on demand. The embedding application owns the click policy.
+@export("ichor_link")
+pub fn link_at(handle: u64, ordinal: u32, column: u32, mut bytes: [u8]) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let count: u64 = 0
+    if ordinal.to_u64() < t.screen.lines.len() && column.to_u64() < t.screen.cols {
+        let slot = t.screen.index(ordinal.to_u64())
+        let key = t.screen.lines[slot].cell(column.to_u64()).style.link
+        count = t.links.read(key, mut bytes)
     }
     std.hot.box_put(handle, move t)
     count

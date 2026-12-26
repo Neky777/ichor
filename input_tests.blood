@@ -1,0 +1,196 @@
+namespace ichor
+
+priv fn expect_bytes(count: u64, bytes: [u8], expected: [u8]) needs { std.test.Asserts } {
+    assert count == expected.len()
+    for i in 0..count { assert bytes[i] == expected[i] }
+}
+
+test "input modes, kitty stack operations, query and plain cursor restore" {
+    let out: [u8; 128] = [0; 128]
+    let h = create(80, 24, 0)
+    assert h != 0 && input_modes(h) == 0
+    assert feed_input(h, "\x1b[?1000;1002;1003;1006;1004h") != 0
+    assert input_modes(h) == 31
+    assert feed_input(h, "\x1b[?1000;1003;1004l\x1b[>1u\x1b[?u") != 0
+    assert input_modes(h) == 0x10a
+    assert feed_input(h, "\x1b[=4;2u\x1b[?u\x1b[>31u\x1b[=2;3u\x1b[?u") != 0
+    assert input_modes(h) == 0x1d0a
+    assert feed_input(h, "\x1b[<u\x1b[?u\x1b[=33u\x1b[?u\x1b[<2u\x1b[?u") != 0
+    assert input_modes(h) == 10
+    expect_bytes(drain_replies(h, mut out), out, "\x1b[?1u\x1b[?5u\x1b[?29u\x1b[?5u\x1b[?1u\x1b[?0u")
+    assert drain_replies(h, mut out) == 0
+    assert feed_input(h, "abc\x1b[s\r\x1b[>1u\x1b[u\x1b[6n") != 0
+    expect_bytes(drain_replies(h, mut out), out, "\x1b[1;4R")
+    assert drain_replies(h, mut out) == 0
+    assert feed_input(h, "\x1b[?1049h\x1b[?u\x1b[>2u") != 0
+    assert input_modes(h) == 0x20a
+    assert resize_grid(h, 70, 19) != 0
+    assert feed_input(h, "\x1b[?1049l\x1b[?u") != 0
+    expect_bytes(drain_replies(h, mut out), out, "\x1b[?0u\x1b[?1u")
+    assert drain_replies(h, mut out) == 0
+    assert feed_input(h, "\x1bc") != 0
+    assert input_modes(h) == 0
+    assert destroy(h) == 1
+    assert input_modes(h) == 0
+    assert drain_replies(h, mut out) == 0
+    assert drain_title(h, mut out) == 0
+}
+
+test "queries bytewise, DEC origin and cursor margins" {
+    let out: [u8; 128] = [0; 128]
+    let h = create(132, 40, 0)
+    let raw = std.bytes.of_str("\x1b[5n\x1b[21;111H\x1b[6n\x1b[?6n\x1b[c\x1b[>0c\x1b[18t")
+    for i in 0..raw.len() { assert feed_input(h, raw[i..(i + 1)]) != 0 }
+    expect_bytes(drain_replies(h, mut out), out, "\x1b[0n\x1b[21;111R\x1b[?21;111R\x1b[?1;2c\x1b[>0;1;0c\x1b[8;40;132t")
+    assert drain_replies(h, mut out) == 0
+    assert feed_input(h, "\x1b[5;14r\x1b[?6h\x1b[6n\x1b[2;3H\x1b[?6n\x1b[99d\x1b[6n") != 0
+    assert input_modes(h) == 0x2000
+    expect_bytes(drain_replies(h, mut out), out, "\x1b[1;1R\x1b[?2;3R\x1b[10;3R")
+    assert drain_replies(h, mut out) == 0
+    assert feed_input(h, "\x1b7\x1b[?6l\x1b[6n\x1b8\x1b[6n") != 0
+    assert input_modes(h) == 0x2000
+    expect_bytes(drain_replies(h, mut out), out, "\x1b[1;1R\x1b[10;3R")
+    assert drain_replies(h, mut out) == 0
+    assert feed_input(h, "\x1b[?6l\x1b[?5n\x1b[?1u\x1b[1c\x1b[>18t\x1b[5;6n\x1b[6 n") != 0
+    assert input_modes(h) == 0
+    assert drain_replies(h, mut out) == 0
+    assert destroy(h) == 1
+}
+
+test "bounded reply queue drops whole packets, wraps and resumes after partial reads" {
+    let out: [u8; 128] = [0; 128]
+    let h = create(8, 2, 0)
+    for _ in 0..1025 { assert feed_input(h, "\x1b[5n") != 0 }
+    let bytes: [u8; 4096] = [0; 4096]
+    let tiny: [u8; 3] = [0; 3]
+    assert drain_replies(h, mut tiny) == 3 && tiny[2] == '0'
+    assert feed_input(h, "\x1b[6n") != 0
+    assert drain_replies(h, mut tiny) == 3 && tiny[0] == 'n'
+    assert feed_input(h, "\x1b[6n") != 0
+    assert drain_replies(h, mut bytes) == 4096
+    assert bytes[0] == '0' && bytes[4089] == 'n'
+    expect_bytes(6, bytes[4090..], "\x1b[1;1R")
+    assert feed_input(h, "\x1b[6n\x1b[5n") != 0
+    assert drain_replies(h, mut tiny) == 3 && tiny[2] == '1'
+    assert feed_input(h, "\x1b[?u") != 0
+    expect_bytes(drain_replies(h, mut out), out, ";1R\x1b[0n\x1b[?0u")
+    assert drain_replies(h, mut out) == 0
+    assert destroy(h) == 1
+}
+
+test "OSC title and color queries across every split, no arbitrary payload replies" {
+    let out: [u8; 128] = [0; 128]
+    let raw = std.bytes.of_str("\x1b]0;old\x07\x1b]2;Я🌙中\x1b\\\x1b]10;?\x07\x1b]11;?\x1b\\")
+    for at in 0..=raw.len() {
+        let h = create(8, 2, 0)
+        assert feed_input(h, raw[..at]) != 0
+        assert feed_input(h, raw[at..]) != 0
+        expect_bytes(drain_title(h, mut out), out, "Я🌙中")
+        assert drain_title(h, mut out) == 0
+        expect_bytes(drain_replies(h, mut out), out, "\x1b]10;rgb:ffff/ffff/ffff\x07\x1b]11;rgb:0000/0000/0000\x1b\\")
+        assert drain_replies(h, mut out) == 0
+        assert destroy(h) == 1
+    }
+    let h = create(8, 2, 0)
+    assert feed_input(h, "\x1b]0;keep\x07\x1b]2;unfinished") != 0
+    expect_bytes(drain_title(h, mut out), out, "keep")
+    assert drain_title(h, mut out) == 0
+    assert feed_input(h, "\x18\x1b]52;c;?\x07\x1b]52;c;\x1b[6n\x07\x1b]10;?x\x07\x1b[21t") != 0
+    assert feed_input(h, "\x1bP\x1b[5n\x1b\\\x1b]2;bad\x1b[6n\x07\x1b]2;partial") != 0
+    assert finish_input(h) != 0
+    assert drain_title(h, mut out) == 0
+    assert drain_replies(h, mut out) == 0
+    assert destroy(h) == 1
+}
+
+test "UTF-8 title drains at scalar boundaries and newer titles supersede unread bytes" {
+    let out: [u8; 128] = [0; 128]
+    let h = create(8, 2, 0)
+    let tiny: [u8; 3] = [0; 3]
+    assert feed_input(h, "\x1b]0;A🌙B\x07") != 0
+    assert drain_title(h, mut tiny) == 1 && tiny[0] == 'A'
+    assert drain_title(h, mut tiny) == 0
+    expect_bytes(drain_title(h, mut out), out, "🌙B")
+    assert drain_title(h, mut out) == 0
+    assert feed_input(h, "\x1b]2;abcdef\x07") != 0
+    assert drain_title(h, mut tiny) == 3
+    assert feed_input(h, "\x1b]0;new\n\x07") != 0
+    expect_bytes(drain_title(h, mut out), out, "new")
+    assert drain_title(h, mut out) == 0
+    assert feed_input(h, [27, ']', '2', ';', 0xff, 0xc2, 0x9c, 'X', 7]) != 0
+    expect_bytes(drain_title(h, mut out), out, "�X")
+    assert drain_title(h, mut out) == 0
+    assert feed_input(h, "\x1b]2;") != 0
+    for _ in 0..341 { assert feed_input(h, "中") != 0 }
+    assert feed_input(h, "🌙tail\x1b\\") != 0
+    let bytes: [u8; 1024] = [0; 1024]
+    assert drain_title(h, mut bytes) == 1023
+    assert bytes[1022] == 0xad
+    assert drain_title(h, mut out) == 0
+    assert destroy(h) == 1
+}
+
+test "hidden primary readers follow history, clusters and resize without touching alt" {
+    let h = create(4, 2, 1)
+    let view = IchorView {
+        cols: 0, rows: 0, cursor_x: 0, cursor_y: 0, cursor_visible: 0, alternate: 0, history_rows: 0
+    }
+    let empty = IchorCell { scalar: 0, mark: 0, fg: 0, bg: 0, flags: 0 }
+    let cells: [IchorCell; 4] = [empty; 4]
+    let short: [IchorCell; 2] = [empty; 2]
+    let scalars: [u32; 16] = [0; 16]
+    assert primary_view(h, mut view) == 0
+    let rev = feed_input(h, "x\r\nA\r\né\r\nC\x1b[?1049h\x1b[?25lZ")
+    assert primary_view(h, mut view) == rev
+    assert view.cols == 4 && view.rows == 2 && view.history_rows == 1
+    assert view.alternate == 0 && view.cursor_visible == 1 && view.cursor_x == 1 && view.cursor_y == 1
+    assert read_primary_row(h, 0, mut cells) == rev && cells[0].scalar == 65
+    assert read_primary_row(h, 1, mut cells) == rev && cells[0].mark == 0x301
+    assert primary_cluster(h, 1, 0, mut scalars) == 2
+    assert scalars[0] == 101 && scalars[1] == 0x301
+    assert read_primary_row(h, 1, mut short) == 0 && read_primary_row(h, 3, mut cells) == 0
+    assert primary_cluster(h, 1, 4, mut scalars) == 0
+    assert read_row(h, 0, mut cells) == rev && cells[0].scalar == 90
+    let resized = resize_grid(h, 3, 2)
+    assert primary_view(h, mut view) == resized && view.cols == 3
+    assert read_primary_row(h, 2, mut cells) == resized && cells[0].scalar == 67
+    let restored = feed_input(h, "\x1b[?1049l")
+    assert primary_view(h, mut view) == 0 && read_primary_row(h, 1, mut cells) == 0
+    assert primary_cluster(h, 1, 0, mut scalars) == 0
+    assert read_row(h, 2, mut cells) == restored && cells[0].scalar == 67
+    assert read_cluster(h, 1, 0, mut scalars) == 2
+    assert destroy(h) == 1
+}
+
+test "kitty bounded stack and DEC toggles are isolated by handle" {
+    let a = create(4, 3, 0)
+    let b = create(4, 3, 0)
+    assert feed_input(a, "\x1b[?1000h") != 0 && input_modes(a) == 1
+    assert feed_input(a, "\x1b[?1002h") != 0 && input_modes(a) == 3
+    assert feed_input(a, "\x1b[?1003h") != 0 && input_modes(a) == 7
+    assert feed_input(a, "\x1b[?1006h") != 0 && input_modes(a) == 15
+    assert feed_input(a, "\x1b[?1004h") != 0 && input_modes(a) == 31
+    assert feed_input(a, "\x1b[>3u") != 0
+    for _ in 0..16 { assert feed_input(a, "\x1b[>1u") != 0 }
+    assert feed_input(a, "\x1b[<16u") != 0 && input_modes(a) == 0x31f
+    assert feed_input(a, "\x1b[<u") != 0 && input_modes(a) == 31
+    assert input_modes(b) == 0
+    assert feed_input(a, "\x1b[5n\x1bc\x1b[?u") != 0
+    let out: [u8; 16] = [0; 16]
+    assert drain_replies(b, mut out) == 0
+    expect_bytes(drain_replies(a, mut out), out, "\x1b[0n\x1b[?0u")
+    assert destroy(a) == 1 && destroy(b) == 1
+}
+
+test "OSC 8 follows output, survives SGR, expires on overwrite and never aliases" {
+    let h = create(40, 4, 0)
+    let out: [u8; 64] = [0; 64]
+    assert feed_input(h, "\x1b]8;id=1;https://example.org\x1b\\Hello\x1b[0m!\x1b]8;;\x07.") != 0
+    expect_bytes(link_at(h, 0, 5, mut out), out, "https://example.org")
+    assert link_at(h, 0, 6, mut out) == 0
+    assert feed_input(h, "\r-") != 0
+    assert link_at(h, 0, 0, mut out) == 0
+    for _ in 0..256 { assert feed_input(h, "\x1b]8;;https://new.example\x07") != 0 }
+    assert link_at(h, 0, 1, mut out) == 0
+    assert destroy(h) == 1
+}

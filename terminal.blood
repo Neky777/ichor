@@ -10,7 +10,12 @@ pub struct Terminal {
     priv screen: Grid
     priv primary: Option<Grid> = .None
     priv modes: Modes = Modes {}
+    priv primary_cursor_visible: bool = true
     priv show_cursor: bool = true
+    priv input: u32 = 0
+    priv title: Title = Title {}
+    priv links: Links = Links {}
+    priv replies: Replies = Replies {}
     priv bracketed: bool = false
     priv application_cursor: bool = false
     priv screen_generation: u64 = 1
@@ -62,7 +67,9 @@ priv fn Terminal.reset(mut t: Terminal) {
     let cols = t.cols()
     let rows = t.rows()
     let limit = t.history_limit
+    let replies = move t.replies
     t = Terminal.new(cols, rows, limit)
+    t.replies = move replies
     t.rev = rev
     t.screen.scrolled = rev
     t.screen_generation = rev
@@ -72,6 +79,7 @@ priv fn Terminal.switch_screen(mut t: Terminal, enter: bool) {
     if t.alternate() == enter { return }
     if enter {
         let next = Grid.new(t.cols(), t.rows(), 0)
+        t.primary_cursor_visible = t.show_cursor
         t.primary = .Some(move t.screen)
         t.screen = move next
     } else {
@@ -99,7 +107,7 @@ priv fn Terminal.escape(mut t: Terminal, b: u8) {
     if t.parser.intermediate != 0 { return }
     match b {
         '7' => t.screen.saved = t.screen.cursor,
-        '8' => t.screen.cursor = t.screen.saved,
+        '8' => t.screen.restore_cursor(),
         'D' => t.screen.linefeed(t.rev),
         'E' => {
             t.screen.cursor.x = 0
@@ -120,6 +128,10 @@ priv fn Terminal.csi(mut t: Terminal, b: u8) {
             let p = t.parser.params[i]
             if t.parser.prefix == '?' {
                 match p {
+                    6 => {
+                        t.screen.cursor.origin = enabled
+                        t.screen.at(0, 0)
+                    }
                     7 => {
                         t.modes.wrap = enabled
                         t.screen.cursor.pending = false
@@ -128,10 +140,14 @@ priv fn Terminal.csi(mut t: Terminal, b: u8) {
                     1 => t.application_cursor = enabled,
                     47 | 1047 | 1049 => t.switch_screen(enabled),
                     2004 => t.bracketed = enabled,
-                    _ => {}
+                    _ => t.set_input_mode(p, enabled)
                 }
             } else if t.parser.prefix == 0 && p == 4 { t.modes.insert = enabled }
         }
+    } else if b == 'n' || b == 'c' || b == 't' || (b == 'u' && t.parser.prefix == '?') {
+        t.query(b)
+    } else if b == 'u' && t.parser.prefix != 0 {
+        t.screen.keyboard.update(t.parser.prefix, t.parser.params[..t.parser.count])
     } else if t.parser.prefix == 0 {
         t.screen.command(b, t.parser.params[..t.parser.count], t.rev)
     }
@@ -164,6 +180,7 @@ pub fn Terminal.feed(mut t: Terminal, data: [u8]) {
         let action = t.parser.step(byte)
         match action {
             .None => {}
+            .OscEnd(bel) => t.complete_osc(bel),
             .Print(cp) => {
                 // A decoded C1 control never belongs in exported text.
                 if cp < 127 || cp > 159 { t.screen.put(cp, cell_width(cp), t.modes, t.rev) }

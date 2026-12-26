@@ -3,8 +3,8 @@
 NS_ASSUME_NONNULL_BEGIN
 
 // Main-thread only. The embedding application owns input and PTY geometry.
-// No PTY, command execution, process configuration or terminal replies here.
-@interface IchorView : NSView
+// The host routes encoded keys and terminal protocol replies to the same PTY.
+@interface IchorView : NSView <NSTextInputClient>
 - (nullable instancetype)initWithColumns:(NSUInteger)columns rows:(NSUInteger)rows
                                 history:(NSUInteger)history NS_DESIGNATED_INITIALIZER;
 - (instancetype)initWithFrame:(NSRect)frame NS_UNAVAILABLE;
@@ -20,6 +20,16 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)feed:(NSData *)data;
 - (BOOL)setColumns:(NSUInteger)columns rows:(NSUInteger)rows;
 - (void)followOutput;
+- (void)updateFocus;
+- (void)pasteString:(NSString *)text NS_SWIFT_NAME(pasteString(_:));
+- (nullable NSString *)explicitLinkAtEvent:(NSEvent *)event NS_SWIFT_NAME(explicitLink(at:));
+- (nullable NSString *)linkAtEvent:(NSEvent *)event NS_SWIFT_NAME(link(at:));
+@property (readonly) BOOL bracketedPaste;
+@property (readonly) BOOL reportsMouse;
+@property (readonly) NSArray<NSString *> *liveRows;
+@property (readonly) NSArray<NSString *> *footerRows;
+@property (readonly) NSData *checkpoint;
+@property (nonatomic, copy, nullable) void (^titleChanged)(NSString *);
 - (void)copy:(nullable id)sender;
 - (void)paste:(nullable id)sender;
 @property (readonly) BOOL hasSelection;

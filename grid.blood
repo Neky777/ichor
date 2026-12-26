@@ -86,6 +86,7 @@ fn Row.edit(mut row: Row, x: u64, amount: u64, insert: bool, style: Style, rev: 
 struct Cursor {
     x: u64 = 0
     y: u64 = 0
+    origin: bool = false
     pending: bool = false
     pen: Style = Style {}
 }
@@ -100,6 +101,7 @@ struct Grid {
     first: u64 = 0
     cursor: Cursor = Cursor {}
     saved: Cursor = Cursor {}
+    keyboard: Keyboard = Keyboard {}
     top: u64 = 0
     bottom: u64
     scrolled: u64 = 1
@@ -108,6 +110,7 @@ struct Grid {
     // No BMP glyph can complete a ZWJ cluster until the grid sees a joiner.
     // This avoids a lookbehind on ordinary box-drawing and progress symbols.
     has_joiner: bool = false
+    link: u32 = 0
 }
 
 fn Grid.new(cols: u64, rows: u64, limit: u64) -> Grid {
@@ -127,9 +130,18 @@ fn Grid.visible(g: Grid, y: u64) -> u64 {
 
 fn Grid.blank_style(g: Grid) -> Style { Style { bg: g.cursor.pen.bg } }
 
+fn Grid.origin_row(g: Grid) -> u64 {
+    if g.cursor.origin { g.top } else { 0 }
+}
+
+fn Grid.restore_cursor(mut g: Grid) {
+    g.cursor = g.saved
+    if g.cursor.origin { g.cursor.y = std.num.clamp(g.cursor.y, g.top, g.bottom) }
+}
+
 fn Grid.at(mut g: Grid, x: u64, y: u64) {
     g.cursor.x = std.num.min(g.cols - 1, x)
-    g.cursor.y = std.num.min(g.rows - 1, y)
+    g.cursor.y = if g.cursor.origin { std.num.clamp(y, g.top, g.bottom) } else { std.num.min(g.rows - 1, y) }
     g.cursor.pending = false
 }
 
@@ -210,6 +222,7 @@ fn Grid.put(mut g: Grid, scalar: u32, width: u64, modes: Modes, rev: u64) {
     let fit = x + width <= g.cols
     let len = if fit { width } else { 1u64 }
     let pen = g.cursor.pen
+    pen.link = g.link
     if modes.insert {
         let blank = g.blank_style()
         g.lines[slot].edit(x, len, true, blank, rev)
@@ -279,8 +292,8 @@ fn Grid.command(mut g: Grid, final_byte: u8, params: [u64], rev: u64) {
         'E' => g.at(0, std.num.min(high, y + n)),
         'F' => g.at(0, std.num.max(low, back(y, n))),
         'G' | 96 => g.at(n - 1, y),
-        'H' | 'f' => g.at(arg(params, 1, 1) - 1, n - 1),
-        'd' => g.at(x, n - 1),
+        'H' | 'f' => g.at(arg(params, 1, 1) - 1, g.origin_row() + n - 1),
+        'd' => g.at(x, g.origin_row() + n - 1),
         'J' => {
             g.cursor.pending = false
             g.erase_display(how, rev)
@@ -320,7 +333,7 @@ fn Grid.command(mut g: Grid, final_byte: u8, params: [u64], rev: u64) {
             }
         }
         's' => g.saved = g.cursor,
-        'u' => g.cursor = g.saved,
+        'u' => g.restore_cursor(),
         _ => {}
     }
 }
@@ -413,7 +426,9 @@ fn Grid.put_run(mut g: Grid, bytes: [u8], rev: u64) -> u64 {
         g.linefeed(rev)
     }
     let slot = g.visible(g.cursor.y)
-    let run = g.lines[slot].write_run(g.cursor.x, g.cursor.pen, bytes, first, rev)
+    let pen = g.cursor.pen
+    pen.link = g.link
+    let run = g.lines[slot].write_run(g.cursor.x, pen, bytes, first, rev)
     g.cursor.x = std.num.min(g.cols - 1, run.end)
     g.cursor.pending = run.end == g.cols
     run.used

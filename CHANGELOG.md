@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased · macOS integration
+## Unreleased · NEKYIA Alpha 11–13
+
+- Use system font smoothing, a distinct inactive cursor and a monochrome selection. Reset fractional scrolling when direction changes.
+- Handle xterm keys, Kitty disambiguation, input methods, bracketed paste, mouse and focus reports in the embedded view. Parse terminal queries and bounded OSC 0, 2 and 8 metadata in Blood.
+- Read both screens on demand and hand off resolved cells and common modes on a renderer switch. Preserve the established packed-cell layout and C snapshot ABI.
+
+## NEKYIA Alpha 10 · macOS integration
 
 - Added host font metrics, color projection, pointer routing and first-frame confirmation for NEKYIA Alpha 10. The standalone shell retains its own input handling and palette.
 - Kept glyphs aligned to whole device pixels in embedded panes and stopped scheduling draws under hidden ancestors.

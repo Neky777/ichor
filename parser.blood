@@ -11,6 +11,7 @@ struct Parser {
 
     mode: ParserMode = .Ground,
     string_esc: bool = false,
+    osc: Osc = Osc {},
     remaining: u8 = 0,
     scalar: u32 = 0,
     minimum: u32 = 0,
@@ -23,6 +24,7 @@ enum Action {
     Control { byte: u8 },
     Escape { final_byte: u8 },
     Csi { final_byte: u8 },
+    OscEnd { bel: bool },
 }
 
 /// True when a run of complete printable scalars can bypass step.
@@ -100,13 +102,20 @@ priv fn Parser.utf8(mut p: Parser, b: u8) -> Action {
     .None
 }
 
-// The first byte of ST may be split across calls. A stray ESC stays in
-// the payload, even if followed by another sequence introducer.
+// A split ST keeps its ESC across calls. A stray ESC invalidates OSC
+// capture, but the rest of the string remains isolated from the grid.
 priv fn Parser.string_byte(mut p: Parser, b: u8) -> Action {
-    if (p.string_esc && b == '\\') || (p.mode == .Osc && b == 7) {
+    let st = p.string_esc && b == '\\'
+    if p.mode == .Osc && p.string_esc && !st { p.osc.ignored = true }
+    if st || (p.mode == .Osc && b == 7) {
+        let deliver = p.mode == .Osc && p.osc.body && !p.osc.ignored
         p.mode = .Ground
+        p.string_esc = false
+        if deliver { return .OscEnd(b == 7) }
+        return .None
     }
     p.string_esc = b == 0x1b
+    if p.mode == .Osc && !p.string_esc { p.osc.accept(b) }
     .None
 }
 
@@ -121,6 +130,7 @@ priv fn Parser.escape_byte(mut p: Parser, b: u8) -> Action {
             return .None
         }
         if b == ']' || b == 'P' || b == '_' || b == '^' || b == 'X' {
+            if b == ']' { p.osc = Osc {} }
             p.mode = if b == ']' { .Osc } else { .StringBody }
             return .None
         }

@@ -3,11 +3,12 @@
 #import "MetalGrid.h"
 #import <MetalKit/MetalKit.h>
 #import <Carbon/Carbon.h>
-#include "Viewport.hpp"
+#include "Handoff.hpp"
+#include "KeyEncoding.hpp"
 
 // Blood handles and AppKit surfaces have the same main-thread lifetime.
 static NSUInteger users;
-@interface IchorView () <MTKViewDelegate, NSTextInputClient>
+@interface IchorView () <MTKViewDelegate>
 @end
 
 @implementation IchorView {
@@ -19,6 +20,9 @@ static NSUInteger users;
     BOOL _registered, _drawPending;
     unsigned _inFlight;
     CGFloat _remainder;
+    uint32_t _modes;
+    BOOL _focused;
+    unsigned _pressed;
     CALayer *_rail;
     NSTextField *_composition;
     NSRange _markedSelection;
@@ -172,26 +176,156 @@ static NSUInteger users;
     }] != nil;
     if (!submitted) { --_inFlight; [self failed]; }
 }
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center removeObserver:self name:NSWindowDidBecomeKeyNotification object:nil];
+    [center removeObserver:self name:NSWindowDidResignKeyNotification object:nil];
+    if (self.window) {
+        for (NSNotificationName name in @[NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification])
+            [center addObserver:self selector:@selector(focusChanged:) name:name object:self.window];
+    }
+    [self updateFocus];
+}
+- (void)focusChanged:(NSNotification *)note { [self updateFocus]; }
+- (void)updateFocus {
+    BOOL focused = self.window.isKeyWindow && self.window.firstResponder == (self.inputTarget ?: self);
+    if (_focused == focused) return;
+    _focused = focused;
+    if ((_modes & 16) && self.sendInput) self.sendInput([NSData dataWithBytes:focused ? "\033[I" : "\033[O" length:3]);
+    [self invalidateFrame];
+}
+- (BOOL)becomeFirstResponder {
+    if (![super becomeFirstResponder]) return NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateFocus]; });
+    return YES;
+}
+- (BOOL)resignFirstResponder {
+    if (![super resignFirstResponder]) return NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateFocus]; });
+    return YES;
+}
 - (BOOL)feed:(NSData *)data {
     if (!data.length) return YES;
     if (!ichor_feed(_port.handle, (const uint8_t *)data.bytes, data.length) || !_port.sync(_port.cols, _port.rows)) return NO;
+    _modes = ichor_input_modes(_port.handle);
+    uint8_t buf[4096];
+    auto count = ichor_drain_replies(_port.handle, buf, sizeof buf);
+    if (count && self.sendInput) self.sendInput([NSData dataWithBytes:buf length:count]);
+    count = ichor_drain_title(_port.handle, buf, sizeof buf);
+    if (count && self.titleChanged) {
+        NSString *value = [[NSString alloc] initWithBytes:buf length:count encoding:NSUTF8StringEncoding];
+        if (value) self.titleChanged(value);
+    }
     [self invalidateFrame];
     return YES;
 }
+
+- (NSData *)checkpoint {
+    auto data = ichor::checkpoint(_port, _modes);
+    return [NSData dataWithBytes:data.data() length:data.size()];
+}
+- (BOOL)bracketedPaste { return _port.state.bracketed_paste != 0; }
+- (BOOL)reportsMouse { return (_modes & 7) && !_port.offset; }
+- (NSString *)row:(int64_t)line through:(unsigned)x {
+    auto reader = _port;
+    reader.anchor = {line, 0};
+    reader.tip = {line, x};
+    reader.selecting = true;
+    auto s = reader.text();
+    return s.empty() ? @"" : [[NSString alloc] initWithBytes:s.data() length:s.size() * 4
+                                                   encoding:NSUTF32LittleEndianStringEncoding] ?: @"";
+}
+- (NSArray<NSString *> *)rowsForFooter:(BOOL)footer {
+    ichor_IchorView v = {};
+    if (!ichor_active_view(_port.handle, &v)) return @[];
+    NSMutableArray *rows = [NSMutableArray array];
+    unsigned end = std::min(v.rows, std::max(14u, v.cursor_y + 6));
+    for (unsigned i = 0; i < v.rows; ++i) {
+        if (footer && (i + 14 < end || (i >= end && i + 5 < v.rows))) continue;
+        [rows addObject:[self row:int64_t(_port.state.archived) + i through:v.cols - 1]];
+    }
+    return rows;
+}
+- (NSArray<NSString *> *)liveRows { return [self rowsForFooter:NO]; }
+- (NSArray<NSString *> *)footerRows { return [self rowsForFooter:YES]; }
 
 - (NSPoint)cellUnder:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     return NSMakePoint(std::clamp(floor(p.x * _port.cols / MAX(1, _canvas.frame.size.width)), 0., _port.cols - 1.),
                        std::clamp(floor(p.y * _port.rows / MAX(1, _canvas.frame.size.height)), 0., _port.rows - 1.));
 }
+- (NSString *)explicitLinkAtEvent:(NSEvent *)event {
+    NSPoint p = [self cellUnder:event];
+    uint8_t url[2048];
+    auto n = ichor_link(_port.handle, _port.ordinal(_port.top() + int64_t(p.y)), uint32_t(p.x), url, sizeof url);
+    if (!n) return nil;
+    NSString *link = [[NSString alloc] initWithBytes:url length:n encoding:NSUTF8StringEncoding];
+    if (!link || [link rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return nil;
+    return link;
+}
+- (NSString *)linkAtEvent:(NSEvent *)event {
+    NSPoint p = [self cellUnder:event];
+    int64_t line = _port.top() + int64_t(p.y);
+    NSString *row = [self row:line through:_port.cols - 1];
+    if (!row.length) return nil;
+    NSUInteger length = [self row:line through:(unsigned)p.x].length;
+    static NSRegularExpression *pattern;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pattern = [NSRegularExpression regularExpressionWithPattern:
+            @"(?:https?://|localhost:|127\\.0\\.0\\.1:)[^\\s<>\"'\\x60]+" options:NSRegularExpressionCaseInsensitive error:nil];
+    });
+    for (NSTextCheckingResult *match in [pattern matchesInString:row options:0 range:NSMakeRange(0,row.length)]) {
+        if (length && NSLocationInRange(length-1, match.range)) {
+            NSString *url = [row substringWithRange:match.range];
+            return [url stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@".,;:!?)]}"]];
+        }
+    }
+    return nil;
+}
+- (void)sendMouse:(NSEvent *)event button:(int)button release:(BOOL)release {
+    if (!self.sendInput || !self.reportsMouse) return;
+    NSPoint p = [self cellUnder:event];
+    NSData *bytes = ichor::mouseBytes(button, release, (int)p.x, (int)p.y, event.modifierFlags, _modes & 8);
+    if (bytes.length) self.sendInput(bytes);
+}
+- (BOOL)track:(NSEvent *)event {
+    return self.reportsMouse && !(event.modifierFlags & (NSEventModifierFlagOption | NSEventModifierFlagShift));
+}
 - (void)mouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self.inputTarget ?: self];
+    if ([self track:event]) {
+        int button = event.buttonNumber == 1 ? 2 : (event.buttonNumber == 2 ? 1 : 0);
+        _pressed |= 1u << button;
+        [self sendMouse:event button:button release:NO];
+        return;
+    }
     NSPoint p = [self cellUnder:event];
     _remainder = 0;
     _port.begin(p.x, p.y, (unsigned)event.clickCount, event.modifierFlags & NSEventModifierFlagShift);
     [self invalidateFrame];
 }
+- (void)mouseUp:(NSEvent *)event {
+    int button = event.buttonNumber == 1 ? 2 : (event.buttonNumber == 2 ? 1 : 0);
+    if (_pressed & (1u << button)) [self sendMouse:event button:button release:YES];
+    _pressed &= ~(1u << button);
+}
+- (void)rightMouseDown:(NSEvent *)e { [self mouseDown:e]; }
+- (void)rightMouseDragged:(NSEvent *)e { [self mouseDragged:e]; }
+- (void)rightMouseUp:(NSEvent *)e { [self mouseUp:e]; }
+- (void)otherMouseDown:(NSEvent *)e { [self mouseDown:e]; }
+- (void)otherMouseDragged:(NSEvent *)e { [self mouseDragged:e]; }
+- (void)otherMouseUp:(NSEvent *)e { [self mouseUp:e]; }
+- (void)mouseMoved:(NSEvent *)event {
+    if ((_modes & 4) && [self track:event] && NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.bounds))
+        [self sendMouse:event button:35 release:NO];
+}
 - (void)mouseDragged:(NSEvent *)event {
+    if (_pressed) {
+        if (_modes & 6) [self sendMouse:event button:32 + __builtin_ctz(_pressed) release:NO];
+        return;
+    }
     NSPoint raw = [self convertPoint:event.locationInWindow fromView:nil];
     if (raw.y < 0 || raw.y >= self.bounds.size.height) _port.scroll(raw.y < 0 ? 1 : -1);
     NSPoint p = [self cellUnder:event];
@@ -200,13 +334,14 @@ static NSUInteger users;
 }
 - (void)scrollWheel:(NSEvent *)event {
     if (fabs(event.scrollingDeltaX) > fabs(event.scrollingDeltaY)) { [super scrollWheel:event]; return; }
-    if (!_port.state.history_rows && self.inputTarget) { [self.inputTarget scrollWheel:event]; return; }
     CGFloat height = self.bounds.size.height / _port.rows;
     if (event.phase == NSEventPhaseBegan || _remainder * event.scrollingDeltaY < 0) _remainder = 0;
     _remainder += event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1.0 / MAX(1, height) : 3.);
     int n = int(_remainder);
     _remainder -= n;
-    if (n) { _port.scroll(n); [self invalidateFrame]; }
+    if (n && [self track:event]) {
+        for (int i = 0; i < std::min(32, abs(n)); ++i) [self sendMouse:event button:n > 0 ? 64 : 65 release:NO];
+    } else if (n) { _port.scroll(n); [self invalidateFrame]; }
 }
 - (void)followOutput {
     _remainder = 0;
@@ -282,48 +417,29 @@ static NSUInteger users;
     return [super performKeyEquivalent:event];
 }
 - (void)keyDown:(NSEvent *)event {
-    if (self.inputTarget) { [self.inputTarget keyDown:event]; return; }
     if (event.modifierFlags & NSEventModifierFlagCommand) {
+        if (event.keyCode == kVK_UpArrow) { _port.scroll(100000); [self invalidateFrame]; return; }
+        if (event.keyCode == kVK_DownArrow) { [self followOutput]; return; }
         if (![self performKeyEquivalent:event]) [super keyDown:event];
         return;
     }
-    if (self.hasMarkedText) { [self interpretKeyEvents:@[event]]; return; }
+    if (self.hasMarkedText) { [(self.inputTarget ?: self) interpretKeyEvents:@[event]]; return; }
     if ((event.modifierFlags & NSEventModifierFlagShift) &&
         (event.keyCode == kVK_PageUp || event.keyCode == kVK_PageDown)) {
         _port.scroll((event.keyCode == kVK_PageUp ? 1 : -1) * std::max(1, int(_port.rows) - 1));
         [self invalidateFrame];
         return;
     }
-    NSString *key = nil;
-    switch (event.keyCode) {
-        case kVK_UpArrow: key = @"A"; break;
-        case kVK_DownArrow: key = @"B"; break;
-        case kVK_RightArrow: key = @"C"; break;
-        case kVK_LeftArrow: key = @"D"; break;
-        case kVK_Home: key = @"H"; break;
-        case kVK_End: key = @"F"; break;
-        case kVK_ForwardDelete: [self sendString:@"\033[3~"]; return;
-        case kVK_PageUp: [self sendString:@"\033[5~"]; return;
-        case kVK_PageDown: [self sendString:@"\033[6~"]; return;
-        case kVK_Delete: [self sendString:@"\177"]; return;
-        case kVK_Tab: [self sendString:event.modifierFlags & NSEventModifierFlagShift ? @"\033[Z" : @"\t"]; return;
-        case kVK_Return: case kVK_ANSI_KeypadEnter: [self sendString:@"\r"]; return;
-        case kVK_Escape: [self sendString:@"\033"]; return;
-    }
-    if (key) {
-        unsigned modifier = 1 + !!(event.modifierFlags & NSEventModifierFlagShift)
-                              + 2 * !!(event.modifierFlags & NSEventModifierFlagOption)
-                              + 4 * !!(event.modifierFlags & NSEventModifierFlagControl);
-        if (modifier > 1) [self sendString:[NSString stringWithFormat:@"\033[1;%u%@", modifier, key]];
-        else [self sendString:[(_port.state.application_cursor ? @"\033O" : @"\033[") stringByAppendingString:key]];
-    } else if (event.modifierFlags & NSEventModifierFlagControl) {
-        [self sendString:event.characters];
+    NSData *bytes = ichor::keyBytes(event, _port.state.application_cursor, (_modes >> 8) & 31);
+    if (bytes) {
+        [self followOutput];
+        if (bytes.length && self.sendInput) self.sendInput(bytes);
     } else {
-        [self interpretKeyEvents:@[event]];
+        [(self.inputTarget ?: self) interpretKeyEvents:@[event]];
     }
 }
 
-// Standalone composition lives outside the PTY until the input method commits.
+// Composition stays outside the PTY until the input method commits.
 - (void)insertText:(id)value replacementRange:(NSRange)range {
     [self unmarkText];
     [self sendString:[value isKindOfClass:NSAttributedString.class] ? [value string] : value];

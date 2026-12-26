@@ -8,6 +8,7 @@ pub struct Style {
     fg: u32 = 0
     bg: u32 = 0
     flags: u32 = 0
+    link: u32 = 0
 }
 
 pub fn Style.sgr(mut s: Style, params: [u64]) {

@@ -4,7 +4,7 @@
 
 A person watches a build in a terminal. An agent wants the line that just changed. ICHOR gives both consumers a view of the same screen, even when no window is open.
 
-The **0.3 developer build** includes a headless core, a C library, an interactive Metal terminal and a reusable macOS view. [NEKYIA Alpha 10](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) uses ICHOR to display local interactive sessions by default. Switch to SwiftTerm on the same live PTY. The host still handles keyboard input, terminal replies and session recovery.
+The **0.3 developer build** includes a headless core, a C library, an interactive Metal terminal and a reusable macOS view. [NEKYIA Alpha 13](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) uses ICHOR for local terminal output, input and replies. A pane can switch to SwiftTerm on the same live PTY. NEKYIA owns the session and recovery screen.
 
 [Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [0.3 interaction and measurements](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 baseline](docs/performance.md) · [Changelog](CHANGELOG.md)
 
@@ -99,6 +99,6 @@ Run `make compare` for a side-by-side comparison with vt100 0.18.1. This optiona
 
 Tested on Apple Silicon macOS. The core cross-compiles to static libraries for Linux x86-64 and arm64. Native Linux linking, runtime checks and a graphical front end are pending.
 
-ICHOR supports a VT subset. Width and cluster formation use heuristics with a 16-scalar limit per cell. The Metal atlas draws emoji in monochrome. Copy and resize work on physical rows. Logical reflow, complete Unicode segmentation, advanced keyboard and mouse protocols, terminal replies, image protocols and shell integration remain open. The core treats output as data.
+ICHOR supports a VT subset. Width and cluster formation use heuristics with a 16-scalar limit per cell. The Metal atlas draws emoji in monochrome. Copy and resize work on physical rows. Logical reflow, complete Unicode segmentation, full Kitty keyboard event reporting, inline image protocols and shell integration remain open. The core treats output as data.
 
 The repository is private. No public license has been issued.

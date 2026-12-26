@@ -1,12 +1,20 @@
 # ICHOR 0.3 · Terminal interaction
 
-The standalone shell and the [NEKYIA integration](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) share `IchorView`. The shell owns its PTY. The NEKYIA view follows an existing output stream. NEKYIA keeps SwiftTerm in charge of keyboard input, terminal replies and PTY sizes. Alpha 10 selects ICHOR for local interactive panes by default. The isolated lab remains available for comparison.
+The standalone shell and the [NEKYIA integration](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) share `IchorView`. The shell owns its PTY. In NEKYIA Alpha 13 the host owns the PTY, window, input responder and geometry. The selected engine handles terminal interpretation, input encoding and replies.
 
 ## Embedding the view
 
 Use `configureFont:cellSize:` to match the host grid in points. The Metal atlas follows the backing scale. Any partial cell at the edge stays in the margin. The optional `projectColor` block maps SGR values to RGB for display only. Its third argument is true for backgrounds eligible for adjustment. Repeated runs share the projection. Equal foreground and background pairs stay hidden.
 
-Set `inputTarget` when another control owns input. The view then yields hit testing to that control. Forward local selection gestures to the view and wheel events when `hasScrollback` is true. Keep mouse reporting in the host. `firstFrame` fires once on the main thread after a successful Metal completion. It measures neither display scanout nor end-to-end keystroke latency.
+If a host owns the first responder, set `inputTarget` and forward keyboard, composition, mouse and wheel events to the view. Write `sendInput` bytes to the PTY exactly once. Forward focus changes with `updateFocus`. The view also observes window activation. `firstFrame` fires once after a successful Metal completion. Font masks use system smoothing at the current backing scale. The active cursor fills its cell and the inactive cursor has an outline.
+
+### Terminal protocols
+
+- `ichor_input_modes` reports mouse tracking 1000, 1002, 1003, SGR 1006 and focus 1004 in bits 0–4. Bits 8–12 hold the current Kitty keyboard flags. Bit 13 records origin mode. The keyboard stack tracks up to 16 levels per screen. The macOS encoder implements disambiguation, xterm modifiers, function keys and legacy control bytes. Full Kitty key release and alternate-key reporting remain open.
+- `ichor_drain_replies` consumes pending device attributes, status, cursor position, grid size, keyboard and color replies. The queue is 4 KiB. A reply that cannot fit is omitted whole. OSC 10 and 11 report fixed white and black defaults. `ichor_drain_title` returns up to 1 KiB of sanitized UTF-8 from OSC 0 and 2. OSC 52 is ignored.
+- `ichor_link` resolves OSC 8 by physical row and column. The last 256 targets are retained with a 2 KiB limit per payload. Eviction invalidates old labels. The host checks the target on click. Holding Option bypasses mouse reporting for selection.
+- `ichor_active_view` and `ichor_primary_view` expose cursor and geometry. While an alternate screen is active, `ichor_read_primary_row` and `ichor_primary_cluster` read the saved primary screen. The macOS `checkpoint` reconstructs up to 1,200 history rows, both screens, cell attributes and common input modes on a switch. It excludes raw escape streams, hyperlinks, pending partial sequences, selection, scroll position and keyboard stack history.
+- `liveRows` and `footerRows` read the current grid independently of the user's scroll position. Agent status checks need only the cursor neighborhood and the bottom five rows.
 
 ## Standalone shell
 
@@ -22,7 +30,7 @@ Run `make metal` and `build/ichor-metal --shell` on Apple silicon with macOS 26+
 
 Each reader keeps its own position while output arrives. If the ring overwrites the selected line, the selection expires. Resizing or switching screens clears it. Copy preserves the stored text of a wide cell even if the selection starts on its trailing half. Physical rows are separated by newlines, including soft wraps.
 
-The standalone shell removes C0 and C1 controls except tab and line endings from pasted text, normalizes line endings and honors bracketed paste (DEC private mode 2004). Outside that mode it asks before a multiline paste. Input methods display preedit text locally and send committed characters. Cursor keys honor application mode. The embedding application owns its own paste and input policies.
+The macOS view removes C0 and C1 controls except tab and line endings from pasted text, normalizes line endings and honors bracketed paste (DEC private mode 2004). Outside that mode it asks before a multiline paste. Input methods display preedit text locally and send committed characters. Cursor keys honor application mode. Hosts can handle file or image attachments before calling the text paste method.
 
 A shell read callback yields after 8 reads of up to 16 KiB each or after a read crosses its 1 ms budget. A nonblocking input queue keeps accepted bytes in order across short writes and caps the backlog at 4 MiB. The view schedules draws on demand. It allocates the glyph atlas on first use and limits interactive submission to two outstanding frames. As the GPU catches up, the next draw takes the newest grid state. Every byte still passes through the parser.
 
@@ -35,7 +43,7 @@ The common packed cell stays at four bytes. A row carries extra scalars only whe
 - `ichor_read_row` and `ichor_cluster` use a physical ordinal starting at the oldest retained row. Add the current history count to a visible row index. Read on the owning thread without an intervening feed or resize. Supply one cell per column for rows and 16 scalar slots for clusters.
 - The [session protocol](session.md) uses visible coordinates for `cluster`. A client can read one composed cell or ask for just the rows that changed since its own revision.
 
-## Measurements
+## Historical 0.3 measurements
 
 Apple M1 Pro, 16 GiB, macOS arm64, Blood 0.0.23 release, 2026-12-27. The three experiments measure different parts of the terminal.
 

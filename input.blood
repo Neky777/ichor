@@ -1,0 +1,127 @@
+namespace ichor
+
+// One keyboard stack per screen. Overflow discards the oldest saved state.
+@derive(Copy)
+struct Keyboard {
+    flags: u32 = 0
+    saved: [u8; 16] = [0; 16]
+    depth: u64 = 0
+}
+
+fn Keyboard.update(mut k: Keyboard, prefix: u8, params: [u64]) {
+    let value = if params.len() == 0 { 0u64 } else { params[0] }
+    let flags = value.to_u32() & 31
+    if prefix == '>' && params.len() <= 1 {
+        if k.depth == k.saved.len() {
+            for i in 1..k.depth { k.saved[i - 1] = k.saved[i] }
+            k.depth -= 1
+        }
+        k.saved[k.depth] = k.flags.to_u8()
+        k.depth += 1
+        k.flags = flags
+    } else if prefix == '<' && params.len() <= 1 {
+        let n = std.num.max(value, 1)
+        if n > k.depth {
+            k.flags = 0
+            k.depth = 0
+        } else {
+            k.depth -= n
+            k.flags = k.saved[k.depth].to_u32()
+        }
+    } else if prefix == '=' && params.len() <= 2 {
+        let op = if params.len() == 2 { params[1] } else { 1u64 }
+        match op {
+            0 | 1 => k.flags = flags,
+            2 => k.flags = k.flags | flags,
+            3 => k.flags = k.flags & (31 ^ flags),
+            _ => {}
+        }
+    }
+}
+
+fn Terminal.set_input_mode(mut t: Terminal, mode: u64, enabled: bool) {
+    let bit: u32 = match mode {
+        1000 => 1,
+        1002 => 2,
+        1003 => 4,
+        1006 => 8,
+        1004 => 16,
+        _ => 0
+    }
+    if enabled { t.input = t.input | bit }
+    else { t.input = t.input & (31 ^ bit) }
+}
+
+// A full queue refuses an entire new reply, never a fragment. A partial
+// drain frees exactly the bytes delivered to the caller.
+const REPLY_CAP: u64 = 4096
+struct Replies {
+    data: Vec<u8> = Vec.new<u8>()
+    head: u64 = 0
+    used: u64 = 0
+}
+
+fn Replies.send(mut q: Replies, bytes: [u8]) {
+    if bytes.len() > REPLY_CAP - q.used { return }
+    for b in bytes {
+        let i = (q.head + q.used) % REPLY_CAP
+        if i == q.data.len() { q.data.push(b) }
+        else { q.data[i] = b }
+        q.used += 1
+    }
+}
+
+fn Replies.drain(mut q: Replies, mut bytes: [u8]) -> u64 {
+    let count = std.num.min(q.used, bytes.len())
+    for i in 0..count { bytes[i] = q.data[(q.head + i) % REPLY_CAP] }
+    q.used -= count
+    q.head = if q.used == 0 { 0 } else { (q.head + count) % REPLY_CAP }
+    count
+}
+
+priv fn decimal(mut out: std.bytes.Bytes, n: u64) {
+    let divisor: u64 = 1
+    while n / divisor >= 10 { divisor *= 10 }
+    while divisor > 0 {
+        out.push_byte((48 + n / divisor % 10).to_u8())
+        divisor /= 10
+    }
+}
+
+fn Terminal.query(mut t: Terminal, code: u8) {
+    let prefix = t.parser.prefix
+    let p = t.parser.params[0]
+    let count = t.parser.count
+    if count > 1 { return }
+    if code == 'c' && p == 0 {
+        if prefix == 0 { t.replies.send(b"\x1b[?1;2c") }
+        if prefix == '>' { t.replies.send(b"\x1b[>0;1;0c") }
+        return
+    }
+    if code == 'n' && prefix == 0 && p == 5 {
+        t.replies.send(b"\x1b[0n")
+        return
+    }
+    let out = std.bytes.Bytes.with_capacity(16)
+    out.push_byte(27)
+    out.push_byte('[')
+    if code == 'u' && prefix == '?' && count == 0 {
+        out.push_byte('?')
+        decimal(mut out, t.screen.keyboard.flags.to_u64())
+        out.push_byte('u')
+    } else if code == 'n' && p == 6 && (prefix == 0 || prefix == '?') {
+        if prefix == '?' { out.push_byte('?') }
+        decimal(mut out, back(t.cursor_y(), t.screen.origin_row()) + 1)
+        out.push_byte(';')
+        decimal(mut out, t.cursor_x() + 1)
+        out.push_byte('R')
+    } else if code == 't' && prefix == 0 && p == 18 {
+        out.push_byte('8')
+        out.push_byte(';')
+        decimal(mut out, t.rows())
+        out.push_byte(';')
+        decimal(mut out, t.cols())
+        out.push_byte('t')
+    } else { return }
+    t.replies.send(out)
+}

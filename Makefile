@@ -56,7 +56,7 @@ METAL_FLAGS := -mmacosx-version-min=26.0 -std=c++17 -O3 -Wall -Wextra -fobjc-arc
 METAL_LINK := -framework Cocoa -framework CoreText -framework Metal -framework MetalKit -framework QuartzCore
 .PHONY: metal-library
 metal-library: build/libIchorMetal.a
-build/libIchorMetal.a: build/libichor.a macos/MetalGrid.mm macos/MetalGrid.h macos/IchorView.mm macos/IchorView.h macos/Viewport.hpp macos/module.modulemap
+build/libIchorMetal.a: build/libichor.a macos/MetalGrid.mm macos/MetalGrid.h macos/IchorView.mm macos/IchorView.h macos/Viewport.hpp macos/KeyEncoding.hpp macos/Handoff.hpp macos/module.modulemap
 	$(CXX) $(METAL_FLAGS) -c macos/MetalGrid.mm -o build/MetalGrid.o
 	$(CXX) $(METAL_FLAGS) -c macos/IchorView.mm -o build/IchorView.o
 	libtool -static -o $@ build/MetalGrid.o build/IchorView.o
@@ -66,7 +66,9 @@ metal: build/ichor-metal
 build/ichor-metal: build/libIchorMetal.a macos/InputQueue.hpp $(METAL_SRC)
 	$(CXX) $(METAL_FLAGS) $(METAL_SRC) build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o $@
 
-metal-check: build/ichor-metal tests/input.mm
+metal-check: build/ichor-metal tests/input.mm tests/key_encoding.mm
+	$(CXX) $(METAL_FLAGS) -Imacos tests/key_encoding.mm $(METAL_LINK) -o build/key-encoding-test
+	build/key-encoding-test
 	build/ichor-metal --check
 	$(CXX) $(METAL_FLAGS) -Imacos tests/input.mm build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o build/input-test
 	build/input-test

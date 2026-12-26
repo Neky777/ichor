@@ -4,6 +4,7 @@ priv fn resized_cursor(c: Cursor, dropped: u64, width: u64, height: u64) -> Curs
     Cursor {
         x: std.num.min(c.x, width - 1)
         y: std.num.min(back(c.y, dropped), height - 1)
+        origin: c.origin
         pen: c.pen
     }
 }
@@ -42,7 +43,9 @@ fn Grid.resized(g: Grid, width: u64, height: u64, limit: u64, rev: u64) -> Grid 
         lines: move lines
         cursor: resized_cursor(g.cursor, dropped, width, height)
         saved: resized_cursor(g.saved, dropped, width, height)
+        keyboard: g.keyboard
         has_joiner: g.has_joiner
+        link: g.link
         bottom: height - 1
         scrolled: rev
     }

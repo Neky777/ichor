@@ -1,8 +1,5 @@
 #import "IchorView.h"
 #include <cassert>
-@interface IchorView (Check)
--(void)pasteString:(NSString *)s;
-@end
 int main() {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -37,6 +34,21 @@ int main() {
         [(id<NSTextInputClient>)v setMarkedText:@"zhong" selectedRange:NSMakeRange(5,0) replacementRange:NSMakeRange(NSNotFound,0)];
         [(id<NSTextInputClient>)v insertText:@"中" replacementRange:NSMakeRange(NSNotFound,0)];
         assert([input isEqual:[@"\033[A京中" dataUsingEncoding:NSUTF8StringEncoding]]);
+        [input setLength:0];
+        __block NSString *title;
+        v.titleChanged = ^(NSString *s) { title = s; };
+        assert([v feed:[@"\033cparent\033]2;ICHOR\007\033[5n\033[?1049h\033[?1000;1006;2004h\033[32mα京都" dataUsingEncoding:NSUTF8StringEncoding]]);
+        assert([title isEqual:@"ICHOR"] && [input isEqual:[@"\033[0n" dataUsingEncoding:NSUTF8StringEncoding]]);
+        assert(v.reportsMouse && v.bracketedPaste && [v.footerRows.firstObject hasPrefix:@"α京都"]);
+        NSData *frozen = v.checkpoint;
+        [input setLength:0];
+        title = nil;
+        assert([v feed:frozen]);
+        assert(!input.length && !title && v.reportsMouse && v.bracketedPaste);
+        assert([v.liveRows.firstObject hasPrefix:@"α京都"]);
+        assert([v feed:[@"\033[?1049l" dataUsingEncoding:NSUTF8StringEncoding]]);
+        assert([v.liveRows.firstObject hasPrefix:@"parent"]);
+        puts("PASS: screen handoff, primary and alternate rows, one reply and one title");
         puts("PASS: cursor mode, paste framing, embedded ESC, newline normalization and IME commit");
     }
 }
