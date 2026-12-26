@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased · NEKYIA Alpha 13.1
+## 0.4.0-dev · NEKYIA Alpha 14–17
+
+- Reflow primary text and history on width changes. Keep explicit line breaks and alternate-screen coordinates. Select, copy and resolve links across wrapped rows.
+- Preserve clusters, wide characters, written extents, cursor state and modes in the handoff. Expand Ctrl and modifier handling.
+- Reuse clean glyph rows in Metal and prioritize the first echo on a visible idle pane. Add a [presentation probe and measured workloads](docs/alpha17.md).
+- Expose bounded command hints and resume queries through the C ABI. Build headless libraries for Linux x86-64 and ARM64 with Blood 0.0.23.
+
+## NEKYIA Alpha 13.1
 
 - Fixed an AppKit stack overflow when horizontal or diagonal trackpad scrolling reached an embedded terminal. Kept standalone event forwarding intact.
 - Prevented the same loop for unclaimed Command shortcuts. Added a forwarding host test that detects a second delivery before the stack can overflow.

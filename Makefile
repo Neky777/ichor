@@ -45,6 +45,14 @@ build/libichor.a: $(SOURCES) Makefile | toolchain
 	mkdir -p build
 	"$(BLOOD)" build ichor --emit staticlib --release --emit-header build/ichor.h -o $@
 
+# Build a target-specific archive without touching the macOS view or its ABI.
+.PHONY: linux-library
+linux-library: build/$(TARGET)/libichor.a
+build/$(TARGET)/libichor.a: $(SOURCES) Makefile | toolchain
+	@case "$(TARGET)" in x86_64-unknown-linux-musl|aarch64-unknown-linux-musl) ;; *) echo 'Set TARGET to a Linux musl triple' >&2; exit 1;; esac
+	mkdir -p $(@D)
+	"$(BLOOD)" build ichor --target "$(TARGET)" --emit staticlib --release -o $@
+
 build/load: build/libichor.a benchmarks/load.c
 	$(CC) -std=gnu11 -O3 -Wall -Wextra -pthread -Ibuild benchmarks/load.c build/libichor.a -lutil -o $@
 
@@ -93,3 +101,10 @@ compare-engines: build/ichor-feed
 lab: build/ichor-metal
 	"$(PYTHON)" scripts/lab.py > build/lab.ansi
 	build/ichor-metal --png build/lab.png < build/lab.ansi
+
+.PHONY: presentation
+presentation: build/presentation
+	build/presentation
+
+build/presentation: benchmarks/presentation.mm build/libIchorMetal.a
+	$(CXX) $(METAL_FLAGS) -Imacos $< build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o $@

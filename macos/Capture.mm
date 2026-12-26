@@ -50,20 +50,40 @@ static bool verify(MetalGrid *grid, uint64_t t, id<MTLTexture> image) {
     if (!input(t, "\033[2J\033[H\033[?25h") || !draw(grid, image)) return false;
     [image getBytes:pix.data() bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
     if (pix[0] != 0xfff0f0f0) return false;
+    // A clean row still changes if its cursor, selection or palette changed.
+    if (!input(t, "\033[2;1H") || !draw(grid, image)) return false;
+    [image getBytes:pix.data() bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h*2) mipmapLevel:0];
+    if (pix[0] != 0xff000000 || pix[w*h] != 0xfff0f0f0) return false;
+    grid.selection = NSMakeRange(0,1);
+    if (!draw(grid, image)) return false;
+    [image getBytes:pix.data() bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+    if (pix[0] == 0xff000000) return false;
+    grid.selection = NSMakeRange(0,0);
+    if (!draw(grid, image)) return false;
+    [image getBytes:pix.data() bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+    if (pix[0] != 0xff000000 || !input(t, "\033[H")) return false;
     const char *line = "\033[36m│\033[0m worker  Принято задание · build/graphics.o    京都  \033[32m✓\033[0m  \033[90m━━━━━━━━━━━━━\033[0m\r\n";
     for (int i = 0; i < 31; ++i) if (!input(t, line)) return false;
-    std::vector<double> times;
+    std::vector<double> times, submitted;
     for (int i = 0; i < 128; ++i) @autoreleasepool {
         char msg[160];
         snprintf(msg,sizeof msg,"\r\033[2K\033[33mCompiling\033[0m  worker_%03d.mm  %d%%", i, i % 101);
         uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-        if (!input(t, msg) || !draw(grid, image)) return false;
-        if (i >= 8) times.push_back((clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start) / 1e6);
+        if (!input(t, msg)) return false;
+        id<MTLCommandBuffer> command = [grid render:image drawable:nil completion:nil];
+        auto submission = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+        [command waitUntilCompleted];
+        if (command.status != MTLCommandBufferStatusCompleted) return false;
+        if (i >= 8) {
+            times.push_back((clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start) / 1e6);
+            submitted.push_back((submission - start) / 1e6);
+        }
     }
     std::sort(times.begin(), times.end());
+    std::sort(submitted.begin(), submitted.end());
     printf("{\"device\":\"%s\",\"width\":%lu,\"height\":%lu,\"frames\":%zu,\"p50_ms\":%.4f,"
-           "\"p95_ms\":%.4f,\"p99_ms\":%.4f}\n", grid.device.name.UTF8String, (unsigned long)image.width,
-           (unsigned long)image.height, times.size(), (times[59]+times[60])/2, times[113], times[118]);
+           "\"p95_ms\":%.4f,\"p99_ms\":%.4f,\"submit_p50_ms\":%.4f}\n", grid.device.name.UTF8String, (unsigned long)image.width,
+           (unsigned long)image.height, times.size(), (times[59]+times[60])/2, times[113], times[118], (submitted[59]+submitted[60])/2);
     return true;
 }
 

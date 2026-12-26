@@ -19,6 +19,7 @@ static NSUInteger users;
     ichor::Viewport _port;
     BOOL _registered, _drawPending;
     unsigned _inFlight;
+    CFTimeInterval _echoUntil, _lastImmediate;
     CGFloat _remainder;
     uint32_t _modes;
     BOOL _focused;
@@ -73,6 +74,7 @@ static NSUInteger users;
     _canvas.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
     _canvas.autoResizeDrawable = NO;
     _canvas.paused = YES;
+    _canvas.preferredFramesPerSecond = self.window.screen.maximumFramesPerSecond ?: NSScreen.mainScreen.maximumFramesPerSecond ?: 60;
     _canvas.enableSetNeedsDisplay = YES;
     _canvas.delegate = self;
     [self addSubview:_canvas];
@@ -116,6 +118,12 @@ static NSUInteger users;
 - (void)failed { if (self.renderFailed) self.renderFailed(); }
 - (void)invalidateFrame {
     if (!_canvas || !_port.rows || self.isHiddenOrHasHiddenAncestor) return;
+    // The usual case stays on the live screen. Don't start a layer
+    // transaction or touch the scroll indicator for every PTY packet.
+    if (!_port.offset && _rail.hidden) {
+        [_canvas setNeedsDisplay:YES];
+        return;
+    }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _rail.hidden = !_port.offset;
@@ -154,6 +162,14 @@ static NSUInteger users;
     if (_inFlight >= 2) { _drawPending = YES; return; }
     id<CAMetalDrawable> drawable = view.currentDrawable;
     if (!drawable) return;
+    if (self.nextPresentation) {
+        void (^presented)(NSTimeInterval) = self.nextPresentation;
+        self.nextPresentation = nil;
+        [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
+            NSTimeInterval time = frame.presentedTime;
+            dispatch_async(dispatch_get_main_queue(), ^{ presented(time); });
+        }];
+    }
     _grid.inactiveCursor = !self.window.isKeyWindow || self.window.firstResponder != (self.inputTarget ?: self);
     _grid.historyOffset = _port.offset;
     auto span = _port.visible();
@@ -217,6 +233,20 @@ static NSUInteger users;
         NSString *value = [[NSString alloc] initWithBytes:buf length:count encoding:NSUTF8StringEncoding];
         if (value) self.titleChanged(value);
     }
+    // Only the first packet after local typing needs the low-latency path.
+    // Streamed builds and redraw bursts remain coalesced by AppKit.
+    if (_echoUntil) {
+        const auto now = CACurrentMediaTime();
+        const bool recent = now < _echoUntil;
+        _echoUntil = 0;
+        if (recent && !_inFlight && !_port.offset && _canvas && self.window &&
+            !self.isHiddenOrHasHiddenAncestor && (self.window.occlusionState & NSWindowOcclusionStateVisible) &&
+            now - _lastImmediate >= 1. / MAX(1, _canvas.preferredFramesPerSecond)) {
+            _lastImmediate = now;
+            [_canvas draw];
+            return YES;
+        }
+    }
     [self invalidateFrame];
     return YES;
 }
@@ -267,9 +297,27 @@ static NSUInteger users;
 - (NSString *)linkAtEvent:(NSEvent *)event {
     NSPoint p = [self cellUnder:event];
     int64_t line = _port.top() + int64_t(p.y);
-    NSString *row = [self row:line through:_port.cols - 1];
+    // Resolve a wrapped URL even when its scheme is on a previous row.
+    // Bound the lookup on very long single-line logs.
+    auto reader = _port;
+    auto start = line, end = line;
+    auto radius = std::max(1u, 4096u / _port.cols);
+    for (unsigned i = 0; i < radius && start > reader.first() &&
+         ichor_soft_wrapped(reader.handle, reader.ordinal(start)); ++i) --start;
+    for (unsigned i = 0; i < radius && end + 1 < int64_t(reader.state.archived) + reader.rows &&
+         ichor_soft_wrapped(reader.handle, reader.ordinal(end + 1)); ++i) ++end;
+    reader.anchor = {start, 0};
+    reader.tip = {end, reader.cols - 1};
+    reader.selecting = true;
+    auto string = [&]() -> NSString * {
+        auto text = reader.text();
+        return text.empty() ? @"" : [[NSString alloc] initWithBytes:text.data() length:text.size() * 4
+            encoding:NSUTF32LittleEndianStringEncoding];
+    };
+    NSString *row = string();
     if (!row.length) return nil;
-    NSUInteger length = [self row:line through:(unsigned)p.x].length;
+    reader.tip = {line, (unsigned)p.x};
+    NSUInteger length = string().length;
     static NSRegularExpression *pattern;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -346,7 +394,11 @@ static NSUInteger users;
     _remainder -= n;
     if (n && [self track:event]) {
         for (int i = 0; i < std::min(32, abs(n)); ++i) [self sendMouse:event button:n > 0 ? 64 : 65 release:NO];
-    } else if (n) { _port.scroll(n); [self invalidateFrame]; }
+    } else if (n) {
+        const auto before = _port.offset;
+        _port.scroll(n);
+        if (_port.offset != before) [self invalidateFrame];
+    }
 }
 - (void)followOutput {
     _remainder = 0;
@@ -372,7 +424,10 @@ static NSUInteger users;
     if (!text.length || !self.sendInput) return;
     [self followOutput];
     NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
-    if (bytes.length) self.sendInput(bytes);
+    if (bytes.length) {
+        _echoUntil = CACurrentMediaTime() + 0.050;
+        self.sendInput(bytes);
+    }
 }
 - (void)paste:(id)sender {
     if (self.inputTarget) { [self tryInputAction:@selector(paste:)]; return; }
@@ -439,7 +494,10 @@ static NSUInteger users;
     NSData *bytes = ichor::keyBytes(event, _port.state.application_cursor, (_modes >> 8) & 31);
     if (bytes) {
         [self followOutput];
-        if (bytes.length && self.sendInput) self.sendInput(bytes);
+        if (bytes.length && self.sendInput) {
+            _echoUntil = CACurrentMediaTime() + 0.050;
+            self.sendInput(bytes);
+        }
     } else {
         [(self.inputTarget ?: self) interpretKeyEvents:@[event]];
     }

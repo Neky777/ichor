@@ -1,0 +1,19 @@
+namespace ichor
+
+// A continued row can be one column short if a wide glyph moved to
+// the next line. Preserve real trailing spaces without copying that gap.
+// Zero means a hard boundary. Otherwise return 1 + columns to copy.
+priv fn continued_columns(g: Grid, ordinal: u64) -> u32 {
+    if ordinal + 1 >= g.lines.len() || g.lines[g.index(ordinal + 1)].start != .Soft { return 0 }
+    g.lines[g.index(ordinal)].written.to_u32() + 1
+}
+
+@export("ichor_wrap_columns")
+pub fn wrap_columns(handle: u64, ordinal: u32, primary: u32) -> u32 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let end: u32 = 0
+    if primary == 0 { end = continued_columns(t.screen, ordinal.to_u64()) }
+    else if t.primary is .Some(g) { end = continued_columns(g, ordinal.to_u64()) }
+    std.hot.box_put(handle, move t)
+    end
+}

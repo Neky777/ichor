@@ -73,8 +73,17 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
     return (ramp(n / 36) << 16) | (ramp(n / 6 % 6) << 8) | ramp(n % 6);
 }
 
+// These instances belong to a single glyph atlas. Keep just occupied
+// cells. The GPU buffers rotate independently while frames are in flight.
+struct TileRow {
+    std::vector<Tile> tiles;
+    uint64_t epoch = 0;
+    int cursor = -1;
+};
+
 @implementation MetalGrid {
-    uint64_t _handle, _revision;
+    uint64_t _handle, _revision, _epoch;
+    std::vector<TileRow> _cache;
     CGFloat _scale;
     id<MTLCommandQueue> _queue;
     id<MTLRenderPipelineState> _pipeline;
@@ -111,7 +120,14 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
     return self;
 }
 
+@synthesize projectColor = _projectColor;
+- (void)setProjectColor:(uint32_t (^)(uint32_t, uint32_t, BOOL))project {
+    _projectColor = [project copy];
+    ++_epoch;
+}
+
 - (void)resetAtlas {
+    ++_epoch;
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
               width:_tileWidth * 128 height:_tileHeight * 64 mipmapped:NO];
     desc.usage = MTLTextureUsageShaderRead;
@@ -155,6 +171,8 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
     _columns = cols; _rows = rows;
     _cells.resize(cols * rows);
     _dirty.resize(rows);
+    _cache.resize(rows);
+    ++_epoch;
     _revision = 0;
     return YES;
 }
@@ -264,6 +282,21 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
     uint32_t lastFG = UINT32_MAX, lastBG = UINT32_MAX, fg = 0, bg = 0;
     bool allowBackground = false;
     for (uint32_t y = 0; y < _rows; ++y) {
+        auto &row = _cache[y];
+        const NSUInteger start = y * _columns;
+        const bool selectedRow = _selection.length && start < NSMaxRange(_selection)
+                              && start + _columns > _selection.location;
+        // The cursor has independent damage, even on a clean row.
+        const int cursorKey = _view.cursor_visible && y == _view.cursor_y
+            ? int(2 * _view.cursor_x + _inactiveCursor) : -1;
+        const bool cacheable = !_historyOffset && !selectedRow;
+        if (cacheable && !_dirty[y] && row.epoch == _epoch && row.cursor == cursorKey) {
+            std::copy(row.tiles.begin(), row.tiles.end(), tiles + count);
+            count += row.tiles.size();
+            continue;
+        }
+        const NSUInteger base = count;
+        const auto epoch = _epoch;
         for (uint32_t x = 0; x < _columns; ++x) {
             size_t index = y * _columns + x;
             const auto &c = _cells[index];
@@ -288,6 +321,12 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
                 if (project) bg = project(c.bg, bg, adjust);
             }
             tiles[count++] = Tile{x | (y << 16), width, glyph, fg, bg, c.flags | (cursor && !selected ? (_inactiveCursor ? 1024u : 256u) : 0u) | (selected ? 512u : 0u)};
+        }
+        // A row that straddles atlas pages must be rebuilt next frame.
+        row.epoch = cacheable && epoch == _epoch ? epoch : 0;
+        if (row.epoch) {
+            row.cursor = cursorKey;
+            row.tiles.assign(tiles + base, tiles + count);
         }
     }
     flush();

@@ -2,10 +2,10 @@ namespace ichor
 
 const TITLE_CAP: u64 = 1024
 
-// Keep OSC 0/2 titles, bounded OSC 8 links and exact color queries. Unknown commands
+// Keep titles, links, exact color queries and bounded shell marks. Unknown commands
 // (including OSC 52) enter discard state before their payload starts.
 struct Osc {
-    code: u8 = 0
+    code: u32 = 0
     digits: u8 = 0
     body: bool = false
     ignored: bool = false
@@ -15,13 +15,19 @@ struct Osc {
 fn Osc.accept(mut osc: Osc, b: u8) {
     if osc.ignored { return }
     if !osc.body {
-        if b >= '0' && b <= '9' && osc.digits < 2 {
-            osc.code = osc.code * 10 + (b - '0')
+        if b >= '0' && b <= '9' && osc.digits < 3 {
+            osc.code = osc.code * 10 + (b - '0').to_u32()
             osc.digits += 1
         } else if b == ';' && osc.digits > 0
-            && (osc.code == 0 || osc.code == 2 || osc.code == 8 || osc.code == 10 || osc.code == 11) {
+            && (osc.code == 0 || osc.code == 2 || osc.code == 8 || osc.code == 10 || osc.code == 11 || osc.code == 133) {
             osc.body = true
         } else { osc.ignored = true }
+        return
+    }
+    if osc.code == 133 {
+        // Do not retain command strings, environment or metadata. Only
+        // the marker and at most three exit digits have meaning here.
+        if osc.data.len() <= 5 { osc.data.push_byte(b) }
         return
     }
     if osc.code >= 10 {
@@ -71,7 +77,9 @@ fn Title.drain(mut title: Title, mut bytes: [u8]) -> u64 {
 
 fn Terminal.complete_osc(mut t: Terminal, bel: bool) {
     let code = t.parser.osc.code
-    if code == 8 {
+    if code == 133 {
+        t.command_mark = shell_mark(t.command_mark, t.parser.osc.data.view_of())
+    } else if code == 8 {
         t.screen.link = t.links.add(t.parser.osc.data.view_of())
     } else if code == 0 || code == 2 {
         t.title.replace(t.parser.osc.data.view_of())

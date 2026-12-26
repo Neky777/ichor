@@ -78,6 +78,23 @@ int main() {
     assert(!ichor_read_row(p.handle, 3, buf, 12));
     assert(ichor_read_row(p.handle, 0, buf, 12) && buf[0].scalar == 's');
     assert(ichor_destroy(p.handle) && !p.sync(12,3));
+    p = ichor::Viewport{};
+    p.handle = ichor_create(12, 3, 8);
+    assert(p.handle && p.sync(12, 3));
+    write("src/worker/long-path.rs\r\nnext");
+    p.begin(2, 1, 2, false);
+    assert(p.text() == U"src/worker/long-path.rs");
+    p.begin(1, 0, 2, false);
+    assert(p.text() == U"src/worker/long-path.rs");
+    write("\r\nabc12345678中\r\nexactly 12  cols");
+    p.all();
+    assert(p.text() == U"src/worker/long-path.rs\nnext\nabc12345678中\nexactly 12  cols");
+    p.begin(0, 0, 3, false);
+    assert(p.text() == U"abc12345678中");
+    assert(ichor_resize(p.handle, 6, 3) && p.sync(6, 3));
+    p.all();
+    assert(p.text() == U"src/worker/long-path.rs\nnext\nabc12345678中\nexactly 12  cols");
+    assert(ichor_destroy(p.handle));
     blood_thread_leave();
     puts("PASS: selection, cluster extraction, scroll anchoring, input modes and backpressure");
 }

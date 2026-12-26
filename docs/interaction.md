@@ -1,5 +1,7 @@
 # ICHOR 0.3 · Terminal interaction
 
+This page records the Alpha 13 baseline. See [0.4 changes and measurements](alpha17.md) for current behavior.
+
 The standalone shell and the [NEKYIA integration](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) share `IchorView`. The shell owns its PTY. In NEKYIA Alpha 13 the host owns the PTY, window, input responder and geometry. The selected engine handles terminal interpretation, input encoding and replies.
 
 ## Embedding the view

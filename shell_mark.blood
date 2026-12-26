@@ -1,0 +1,45 @@
+namespace ichor
+
+// Low byte: unknown, prompt, editing, running, finished. The upper bytes
+// hold exit + 1, only for a paired C -> D;0..255. A PTY can print arbitrary
+// bytes: shell marks are display hints, never process/lifecycle authority.
+fn shell_mark(previous: u32, data: [u8]) -> u32 {
+    if data.len() == 0 || (data.len() > 1 && data[1] != ';') { return previous }
+    let code = previous & 0xffffff00
+    if data[0] == 'A' { return code | 1 }
+    if data[0] == 'B' { return code | 2 }
+    if data[0] == 'C' { return 3 }
+    if data[0] != 'D' || previous != 3 { return previous }
+    if data.len() < 3 || data.len() > 5 { return 4 }
+    let exit: u32 = 0
+    for i in 2..data.len() {
+        if data[i] < '0' || data[i] > '9' { return 4 }
+        exit = exit * 10 + (data[i] - '0').to_u32()
+    }
+    if exit > 255 { return 4 }
+    ((exit + 1) << 8) | 4
+}
+
+@export("ichor_command_mark")
+pub fn command_mark(handle: u64) -> u32 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let mark = t.command_mark
+    std.hot.box_put(handle, move t)
+    mark
+}
+
+test "shell markers survive packet boundaries and never infer exit codes from text" {
+    let h = create(60, 8, 4)
+    assert feed_input(h, "exit 1\x1b]133;D;42\x07") != 0 && command_mark(h) == 0
+    assert feed_input(h, "\x1b]133;A\x07") != 0 && command_mark(h) == 1
+    assert feed_input(h, "\x1b]133;B\x07") != 0 && command_mark(h) == 2
+    assert feed_input(h, "\x1b]13") != 0 && command_mark(h) == 2
+    assert feed_input(h, "3;C\x1b\\") != 0 && command_mark(h) == 3
+    assert feed_input(h, "\x1b]133;D;0\x07") != 0 && command_mark(h) == 260
+    assert feed_input(h, "\x1b]133;A\x07") != 0 && command_mark(h) == 257
+    assert feed_input(h, "\x1b]133;C\x07\x1b]133;D;255\x07") != 0 && command_mark(h) == 65540
+    assert feed_input(h, "\x1b]133;C\x07\x1b]133;D;256\x07") != 0 && command_mark(h) == 4
+    assert feed_input(h, "\x1b]133;C\x07\x1b]133;D;1200\x07") != 0 && command_mark(h) == 4
+    assert feed_input(h, "\x1bc") != 0 && command_mark(h) == 0
+    assert destroy(h) == 1 && command_mark(h) == 0
+}

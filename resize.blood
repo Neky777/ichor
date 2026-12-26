@@ -1,17 +1,16 @@
 namespace ichor
 
 priv fn resized_cursor(c: Cursor, dropped: u64, width: u64, height: u64) -> Cursor {
-    Cursor {
-        x: std.num.min(c.x, width - 1)
-        y: std.num.min(back(c.y, dropped), height - 1)
-        origin: c.origin
-        pen: c.pen
-    }
+    let out = c
+    out.x = std.num.min(c.x, width - 1)
+    out.y = std.num.min(back(c.y, dropped), height - 1)
+    out.pending = c.pending && c.x + 1 == width
+    out
 }
 
-// Preserve physical rows. When shrinking, move just enough rows into
-// scrollback to keep the cursor visible. Never cut a wide cell in half.
-fn Grid.resized(g: Grid, width: u64, height: u64, limit: u64, rev: u64) -> Grid {
+// Alternate screens retain physical coordinates. A height-only resize
+// also leaves the primary's lazy suffixes and line boundaries intact.
+priv fn Grid.physical(g: Grid, width: u64, height: u64, limit: u64, rev: u64) -> Grid {
     let dropped = back(g.cursor.y + 1, height)
     let first_visible = g.lines.len() - g.rows + dropped
     let history = std.num.min(limit, first_visible)
@@ -19,21 +18,19 @@ fn Grid.resized(g: Grid, width: u64, height: u64, limit: u64, rev: u64) -> Grid 
     let count = history + height
     let lines = Vec.with_capacity<Row>(count)
     for i in 0..count {
-        let row = Row.blank(width, Style {}, rev)
-        if start + i < g.lines.len() {
-            let old = g.index(start + i)
-            let n = std.num.min(g.cols, width)
-            if n < g.cols && g.lines[old].cell(n).scalar == 0 { n -= 1 }
-            for j in 0..n {
-                let c = g.lines[old].cell(j)
-                if c.mark == 0 { row.store(j, c) }
-                else {
-                    let scalars: [u32; 16] = [0; 16]
-                    let len = g.lines[old].cluster(j, mut scalars)
-                    row.store_cluster(j, c.style, scalars[..len])
-                }
-            }
+        if start + i >= g.lines.len() {
+            lines.push(Row.blank(width, Style {}, rev))
+            continue
         }
+        let old = g.index(start + i)
+        if width == g.cols {
+            lines.push(g.lines[old].clone())
+            continue
+        }
+        let row = Row.blank(width, Style {}, rev)
+        let n = std.num.min(g.cols, width)
+        if n < g.cols && g.lines[old].cell(n).scalar == 0 { n -= 1 }
+        for j in 0..n { row.copy_cell(j, g.lines[old], j) }
         lines.push(move row)
     }
     Grid {
@@ -48,11 +45,156 @@ fn Grid.resized(g: Grid, width: u64, height: u64, limit: u64, rev: u64) -> Grid 
         link: g.link
         bottom: height - 1
         scrolled: rev
+        archived: g.archived + dropped
     }
 }
 
-/// Resize both buffers. Dimensions use the same bounds as Terminal.new.
-/// Width changes clip or pad physical rows. Logical reflow is deferred.
+// Stream directly into a bounded ring. Even a single logical line spanning
+// the entire history can be narrowed to one column without an unbounded
+// list of fragments. Cursor y positions are absolute until the final crop.
+priv struct Reflow {
+    lines: Vec<Row>
+    width: u64
+    height: u64
+    capacity: u64
+    rev: u64
+    count: u64 = 0
+    slot: u64 = 0
+    x: u64 = 0
+    cursor: Cursor
+    saved: Cursor
+    mapped: bool = false
+    saved_mapped: bool = false
+}
+
+priv fn Reflow.next_row(mut f: Reflow, start: LineStart) -> bool {
+    // When output below a cursor moved up by CUP overflows the screen,
+    // clip the bottom rather than scrolling the live cursor into history.
+    if f.mapped && f.count >= f.cursor.y + f.height { return false }
+    if f.count < f.capacity {
+        f.slot = f.count
+        f.lines.push(Row.blank(f.width, Style {}, f.rev))
+        f.lines[f.slot].start = start
+    } else {
+        f.slot = (f.slot + 1) % f.capacity
+        f.lines[f.slot].clear(0, start, f.rev)
+    }
+    f.count += 1
+    f.x = 0
+    true
+}
+
+priv fn cursor_offset(c: Cursor) -> u64 {
+    if c.pending { c.x + 1 } else { c.x }
+}
+
+priv fn anchor(c: Cursor, x: u64, row: u64, width: u64) -> Cursor {
+    let out = c
+    out.y = row
+    out.x = std.num.min(x, width - 1)
+    out.pending = x == width
+    out
+}
+
+// Use the stored continuation cell, not scalar width: VS16, flags and
+// joined emoji can all be wider than their base. At width one retain the
+// whole cluster in its only cell and recover its span when growing again.
+priv fn Reflow.append(mut f: Reflow, row: Row, live: bool, saved: bool, continues: bool) -> bool {
+    if f.count == 0 || row.start != .Soft {
+        if !f.next_row(if f.count == 0 { LineStart.Hard } else { row.start }) { return false }
+    }
+    let cx = cursor_offset(f.cursor)
+    let sx = cursor_offset(f.saved)
+    let end = row.written
+    if live { end = std.num.max(end, cx) }
+    if saved { end = std.num.max(end, sx) }
+    let x: u64 = 0
+    while x < end {
+        let pair = x + 1 < row.written && (row.cells[x + 1] & SCALAR_MASK) == 0
+        let step = if pair { 2u64 } else { 1u64 }
+        let wide = pair || (row.cells.len() == 1 && row.single_wide())
+        let span = if wide && f.width > 1 { 2u64 } else { 1u64 }
+        if f.x + span > f.width && !f.next_row(.Soft) { return false }
+        if live && cx >= x && cx < x + step {
+            f.cursor = anchor(f.cursor, f.x + std.num.min(cx - x, span - 1), f.count - 1, f.width)
+            f.mapped = true
+        }
+        if saved && sx >= x && sx < x + step {
+            f.saved = anchor(f.saved, f.x + std.num.min(sx - x, span - 1), f.count - 1, f.width)
+            f.saved_mapped = true
+        }
+        f.lines[f.slot].copy_cell(f.x, row, x)
+        if span == 2 {
+            if pair { f.lines[f.slot].copy_cell(f.x + 1, row, x + 1) }
+            else { f.lines[f.slot].store(f.x + 1, Cell { scalar: 0, style: row.cell(x).style }) }
+        }
+        f.x += span
+        x += step
+    }
+    // Map insertion points after the final glyph with delayed wrap. Do
+    // not manufacture an extra line for a cursor exactly at the margin.
+    if live && cx == end {
+        f.cursor = anchor(f.cursor, f.x, f.count - 1, f.width)
+        f.mapped = true
+    }
+    if saved && sx == end {
+        f.saved = anchor(f.saved, f.x, f.count - 1, f.width)
+        f.saved_mapped = true
+    }
+    // An erased background occupies the old physical suffix. Preserve
+    // its color where it fits without wrapping empty padding as text.
+    if row.blank_bg != 0 && !continues && f.x < f.width && end < row.blank_end.to_u64() {
+        let stop = std.num.min(f.width, f.x + row.blank_end.to_u64() - end)
+        f.lines[f.slot].blank_bg = row.blank_bg
+        f.lines[f.slot].blank_end = stop.to_u16()
+    }
+    true
+}
+
+priv fn Grid.normal(g: Grid, width: u64, height: u64, limit: u64, rev: u64) -> Grid {
+    if width == g.cols { return g.physical(width, height, limit, rev) }
+    let history = g.lines.len() - g.rows
+    let live = history + g.cursor.y
+    let saved = history + g.saved.y
+    let end = g.lines.len()
+    while end > std.num.max(live, saved) + 1 {
+        let i = g.index(end - 1)
+        if g.lines[i].written != 0 || g.lines[i].blank_bg != 0 || g.lines[i].start != .Fresh { break }
+        end -= 1
+    }
+    let f = Reflow {
+        lines: Vec.with_capacity<Row>(height)
+        width, height, capacity: limit + height, rev
+        cursor: g.cursor, saved: g.saved
+    }
+    for i in 0..end {
+        let next = i + 1 < end && g.lines[g.index(i + 1)].start == .Soft
+        if !f.append(g.lines[g.index(i)], i == live, i == saved, next) { break }
+    }
+    while f.count < height { f.next_row(.Fresh) }
+    // A saved position in clipped output belongs at the lower margin.
+    if !f.saved_mapped { f.saved.y = f.count - 1 }
+    let top = f.count - height
+    let first = f.count % f.capacity
+    if f.count < f.capacity { first = 0 }
+    Grid {
+        cols: width
+        rows: height
+        limit, first
+        cursor: resized_cursor(f.cursor, top, width, height)
+        saved: resized_cursor(f.saved, top, width, height)
+        lines: move f.lines
+        keyboard: g.keyboard
+        has_joiner: g.has_joiner
+        link: g.link
+        bottom: height - 1
+        scrolled: rev
+        archived: g.archived + back(top, history)
+    }
+}
+
+/// Reflow the primary even when hidden. Alternate-screen applications
+/// redraw at physical coordinates and must never inherit primary history.
 pub fn Terminal.resize(mut t: Terminal, cols: u64, rows: u64) {
     let width = std.num.clamp(cols, 1, MAX_COLS)
     let height = std.num.clamp(rows, 1, MAX_ROWS)
@@ -60,10 +202,10 @@ pub fn Terminal.resize(mut t: Terminal, cols: u64, rows: u64) {
     t.rev += 1
     let limit = std.num.min(t.history_limit, HISTORY_CELLS / width)
     if t.primary is .Some(g) {
-        let main = g.resized(width, height, limit, t.rev)
+        let main = g.normal(width, height, limit, t.rev)
         t.primary = .Some(move main)
-        t.screen = t.screen.resized(width, height, 0, t.rev)
+        t.screen = t.screen.physical(width, height, 0, t.rev)
     } else {
-        t.screen = t.screen.resized(width, height, limit, t.rev)
+        t.screen = t.screen.normal(width, height, limit, t.rev)
     }
 }

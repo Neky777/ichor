@@ -34,13 +34,22 @@ inline bool appendScreen(std::string &out, uint64_t h, const ichor_IchorView &v,
     std::vector<ichor_IchorCell> cells(v.cols);
     auto read = primary ? ichor_read_primary_row : ichor_read_row;
     auto marks = primary ? ichor_primary_cluster : ichor_cluster;
+    ichor_IchorResume state = {};
+    if (!ichor_resume_state(h, primary, &state)) return false;
     const auto start = v.history_rows - std::min(v.history_rows, 1200u);
+    uint32_t continued = 0;
     for (uint32_t y = start; y < v.history_rows + v.rows; ++y) {
         if (!read(h, y, cells.data(), v.cols)) return false;
-        if (y != start) out += "\r\n";
-        unsigned end = v.cols;
-        while (end && cells[end-1].scalar == 32 && !cells[end-1].mark &&
+        if (continued) {
+            const auto needed = v.cols - (v.cols > 1 && cells[1].scalar == 0);
+            if (continued - 1 < needed) out.append(needed - (continued - 1), ' ');
+        } else if (y != start) out += "\r\n";
+        const auto wrap = ichor_wrap_columns(h, y, primary);
+        unsigned end = wrap ? std::min(wrap - 1, v.cols) : v.cols;
+        while (!wrap && end && cells[end-1].scalar == 32 && !cells[end-1].mark &&
                !cells[end-1].bg && !cells[end-1].flags) --end;
+        if (continued && !end) end = 1;
+        continued = wrap ? end + 1 : 0;
         ichor_IchorCell style = {};
         for (unsigned x = 0; x < end; ++x) {
             const auto &c = cells[x];
@@ -56,7 +65,18 @@ inline bool appendScreen(std::string &out, uint64_t h, const ichor_IchorView &v,
         }
         if (style.flags || style.fg || style.bg) out += "\033[0m";
     }
-    out += "\033[" + std::to_string(v.cursor_y + 1) + ";" + std::to_string(v.cursor_x + 1) + "H";
+    if (state.top || state.bottom + 1 != v.rows)
+        out += "\033[" + std::to_string(state.top + 1) + ";" + std::to_string(state.bottom + 1) + "r";
+    unsigned y = v.cursor_y;
+    if (state.origin && y >= state.top) {
+        out += "\033[?6h";
+        y -= state.top;
+    }
+    out += "\033[" + std::to_string(y + 1) + ";" + std::to_string(v.cursor_x + 1) + "H";
+    if (!primary && !state.autowrap) out += "\033[?7l";
+    if (!primary && state.insert) out += "\033[4h";
+    if (state.fg || state.bg || state.flags)
+        appendStyle(out, ichor_IchorCell{0, 0, state.fg, state.bg, state.flags});
     out += v.cursor_visible ? "\033[?25h" : "\033[?25l";
     return true;
 }

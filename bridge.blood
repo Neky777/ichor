@@ -152,6 +152,17 @@ pub fn read_row(handle: u64, ordinal: u32, mut cells: [IchorCell]) -> u64 {
     rev
 }
 
+// Same ordinal space as ichor_read_row. The oldest retained row has
+// no predecessor, even if the ring discarded part of a logical line.
+@export("ichor_soft_wrapped")
+pub fn soft_wrapped(handle: u64, ordinal: u32) -> u32 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let i = ordinal.to_u64()
+    let wrapped = i > 0 && i < t.screen.lines.len() && t.screen.lines[t.screen.index(i)].start == .Soft
+    std.hot.box_put(handle, move t)
+    if wrapped { 1 } else { 0 }
+}
+
 @export("ichor_cluster")
 pub fn read_cluster(handle: u64, ordinal: u32, column: u32, mut scalars: [u32]) -> u64 {
     let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }

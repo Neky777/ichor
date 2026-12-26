@@ -1,0 +1,70 @@
+namespace ichor
+
+// Read the cursor's current rendition independently of the cells it painted.
+// Scroll margins are inclusive, zero-based physical rows. Origin changes the
+// interpretation of CUP, not the cursor coordinates returned by IchorView.
+@repr(C) @derive(Copy)
+pub struct IchorResume {
+    fg: u32
+    bg: u32
+    flags: u32
+    top: u32
+    bottom: u32
+    origin: u32
+    pending: u32
+    autowrap: u32
+    insert: u32
+    keyboard: u32
+}
+
+priv fn resume_grid(g: Grid, modes: Modes) -> IchorResume {
+    IchorResume {
+        fg: g.cursor.pen.fg
+        bg: g.cursor.pen.bg
+        flags: g.cursor.pen.flags
+        top: g.top.to_u32()
+        bottom: g.bottom.to_u32()
+        origin: if g.cursor.origin { 1 } else { 0 }
+        pending: if g.cursor.pending { 1 } else { 0 }
+        autowrap: if modes.wrap { 1 } else { 0 }
+        insert: if modes.insert { 1 } else { 0 }
+        keyboard: g.keyboard.flags
+    }
+}
+
+// Match ichor_wrap_columns: zero selects the active grid, one the hidden
+// primary. Return the shared revision, or zero if the grid is unavailable.
+@export("ichor_resume_state")
+pub fn resume_state(handle: u64, primary: u32, mut state: IchorResume) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let rev: u64 = 0
+    if primary == 0 {
+        state = resume_grid(t.screen, t.modes)
+        rev = t.revision()
+    } else if primary == 1 && t.primary is .Some(g) {
+        state = resume_grid(g, t.modes)
+        rev = t.revision()
+    }
+    std.hot.box_put(handle, move t)
+    rev
+}
+
+// Hard rows also need an extent: an erased background is visible but
+// filling it with spaces would create spurious lines on the next resize.
+// Reserve zero for unused viewport capacity, invalid handles and bad rows.
+priv fn resume_extent(g: Grid, ordinal: u64) -> u32 {
+    if ordinal >= g.lines.len() { return 0 }
+    let i = g.index(ordinal)
+    if g.lines[i].start == .Fresh && g.lines[i].written == 0 && g.lines[i].blank_bg == 0 { return 0 }
+    g.lines[i].written.to_u32() + 1
+}
+
+@export("ichor_resume_columns")
+pub fn resume_columns(handle: u64, ordinal: u32, primary: u32) -> u32 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let n: u32 = 0
+    if primary == 0 { n = resume_extent(t.screen, ordinal.to_u64()) }
+    else if primary == 1 && t.primary is .Some(g) { n = resume_extent(g, ordinal.to_u64()) }
+    std.hot.box_put(handle, move t)
+    n
+}

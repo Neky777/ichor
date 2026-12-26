@@ -22,6 +22,11 @@ fn pictograph(cp: u32) -> bool {
         || cp == 0x3030 || cp == 0x303d || cp == 0x3297 || cp == 0x3299
 }
 
+priv fn promotes(base: u32, cp: u32, width: u64) -> bool {
+    width != 0 || (cp == 0xfe0f && (pictograph(base) || key_base(base)))
+        || (cp == 0x20e3 && key_base(base))
+}
+
 // Resolve against the grid, so a feed boundary never finalizes a cluster.
 // A positive-width scalar can join only as a flag pair, tone or ZWJ target.
 fn Grid.join_cluster(mut g: Grid, cp: u32, width: u64, modes: Modes, rev: u64) -> bool {
@@ -45,16 +50,13 @@ fn Grid.join_cluster(mut g: Grid, cp: u32, width: u64, modes: Modes, rev: u64) -
     if width != 0 && !regional(cp) && !tone(cp) && scalars[n - 1] != 0x200d { return false }
     if n == 16 { return width == 0 || tone(cp) }
     scalars[n] = cp
-    let promote = width != 0 || (cp == 0xfe0f && (pictograph(c.scalar) || key_base(c.scalar)))
-        || (cp == 0x20e3 && key_base(c.scalar))
-    if !wide && promote && g.cols > 1 {
+    if !wide && promotes(c.scalar, cp, width) && g.cols > 1 {
         let blank = g.blank_style()
         if x + 1 == g.cols && modes.wrap {
             // The narrow base was already emitted. Move it before scrolling
             // so the archived row never retains a duplicate.
             g.lines[slot].erase(x, g.cols, Style { bg: c.style.bg }, rev)
-            g.cursor.x = 0
-            g.linefeed(rev)
+            g.wrap_line(rev)
             slot = g.visible(g.cursor.y)
             x = 0
             if modes.insert { g.lines[slot].edit(0, 2, true, blank, rev) }
@@ -73,4 +75,19 @@ fn Grid.join_cluster(mut g: Grid, cp: u32, width: u64, modes: Modes, rev: u64) -
     g.lines[slot].store_cluster(x, c.style, scalars[..(n + 1)])
     g.lines[slot].changed = rev
     true
+}
+
+// Width-one reflow retains wide clusters without a continuation cell.
+// Recover promotions using the same rules as join_cluster.
+fn Row.single_wide(row: Row) -> bool {
+    let c = row.cell(0)
+    if cell_width(c.scalar) == 2 { return true }
+    if c.mark == 0 { return false }
+    let scalars: [u32; 16] = [0; 16]
+    let n = row.cluster(0, mut scalars)
+    for i in 1..n {
+        let cp = scalars[i]
+        if promotes(c.scalar, cp, cell_width(cp)) { return true }
+    }
+    false
 }

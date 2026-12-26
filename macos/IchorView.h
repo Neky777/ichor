@@ -17,6 +17,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) uint32_t (^projectColor)(uint32_t, uint32_t, BOOL);
 @property (readonly) BOOL hasScrollback;
 @property (nonatomic, copy, nullable) void (^firstFrame)(void);
+// Optional one-shot diagnostic. The next submitted drawable reports the
+// presentation timestamp in Core Animation host time, or zero if dropped.
+@property (nonatomic, copy, nullable) void (^nextPresentation)(NSTimeInterval);
 - (BOOL)feed:(NSData *)data;
 - (BOOL)setColumns:(NSUInteger)columns rows:(NSUInteger)rows;
 - (void)followOutput;

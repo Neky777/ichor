@@ -49,5 +49,7 @@ test "wide characters at a narrow right margin still use pending wrap" {
     assert t.line(2) == Option.Some("都")
     let narrow = Terminal.new(1, 2, 0)
     narrow.feed("中Я")
-    assert narrow.line(0) == Option.Some("�") && narrow.line(1) == Option.Some("Я")
+    assert narrow.line(0) == Option.Some("中") && narrow.line(1) == Option.Some("Я")
+    narrow.resize(4, 2)
+    assert narrow.line(0) == Option.Some("中Я") && narrow.cell(1, 0) == Option.Some(Cell { scalar: 0 })
 }

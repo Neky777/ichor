@@ -97,6 +97,11 @@ int main() {
         assert([v.liveRows.firstObject hasPrefix:@"α京都"]);
         assert([v feed:[@"\033[?1049l" dataUsingEncoding:NSUTF8StringEncoding]]);
         assert([v.liveRows.firstObject hasPrefix:@"parent"]);
+        IchorView *wrapped = [[IchorView alloc] initWithColumns:8 rows:5 history:8];
+        assert([wrapped feed:[@"src/worker/item\r\nabc1234中\r\n" dataUsingEncoding:NSUTF8StringEncoding]]);
+        assert([wrapped feed:wrapped.checkpoint]);
+        [wrapped selectAll:nil];
+        assert([wrapped.selectedText hasPrefix:@"src/worker/item\nabc1234中\n"]);
         puts("PASS: screen handoff, primary and alternate rows, one reply and one title");
         puts("PASS: cursor mode, paste framing, embedded ESC, newline normalization and IME commit");
     }

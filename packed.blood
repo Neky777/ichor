@@ -14,7 +14,10 @@ struct Paint {
 }
 
 fn Row.cell(row: Row, at: u64) -> Cell {
-    if at >= row.written { return Cell { style: Style { bg: row.blank_bg } } }
+    if at >= row.written {
+        if at >= row.blank_end.to_u64() { return Cell {} }
+        return Cell { style: Style { bg: row.blank_bg } }
+    }
     let word = row.cells[at]
     let tag = word >> 21
     if tag == 0 { return Cell { scalar: word } }
@@ -122,4 +125,21 @@ fn Row.cluster(row: Row, x: u64, mut out: [u32]) -> u64 {
     let offset = (code & SCALAR_MASK).to_u64()
     for i in 2..n { out[i] = row.tails[offset + i - 1] }
     n
+}
+
+// Move a cell between independently packed rows. Plain and indexed words
+// need no translation. Row-local paints and cluster tails always do.
+fn Row.copy_cell(mut dst: Row, at: u64, src: Row, x: u64) {
+    if x < src.written && src.cells[x] >> 21 <= INDEXED {
+        dst.cells[at] = src.cells[x]
+        dst.written = at + 1
+        return
+    }
+    let c = src.cell(x)
+    if c.mark == 0 { dst.store(at, c) }
+    else {
+        let scalars: [u32; 16] = [0; 16]
+        let len = src.cluster(x, mut scalars)
+        dst.store_cluster(at, c.style, scalars[..len])
+    }
 }

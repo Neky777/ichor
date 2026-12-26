@@ -217,6 +217,68 @@ int main() {
         expect("ctrl alt space kitty", keyBytes(key(KC_Space, ModCtrl | ModOpt, nul, @" "), false, 1), "\x1b[32;7u");
         expect("ctrl alt shift space kitty", keyBytes(key(KC_Space, ModCtrl | ModOpt | ModShift, nul, @" "), false, 1), "\x1b[32;8u");
 
+        // Russian/non-ASCII layouts: physical fallback for letters and shifted
+        // punctuation, preserving legacy C0 bytes and unshifted Kitty codes.
+        expect("ctrl W cyrillic legacy", keyBytes(key(KC_W, ModCtrl, @"\x17", @"\u0446"), false, 0), "\x17");
+        expect("ctrl W cyrillic kitty", keyBytes(key(KC_W, ModCtrl, @"\x17", @"\u0446"), false, 1), "\x1b[119;5u");
+        expect("ctrl shift A cyrillic kitty", keyBytes(key(KC_A, ModCtrl | ModShift, @"\x01", @"\u0424"), false, 1), "\x1b[97;6u");
+        expect("ctrl shift 2 cyrillic legacy", keyBytes(key(KC_2, ModCtrl | ModShift, @"", @"\""), false, 0), nul1);
+        expect("ctrl shift 2 cyrillic kitty", keyBytes(key(KC_2, ModCtrl | ModShift, @"", @"\""), false, 1), "\x1b[50;6u");
+        expect("ctrl shift 6 cyrillic legacy", keyBytes(key(KC_6, ModCtrl | ModShift, @"\x1e", @":"), false, 0), "\x1e");
+        expect("ctrl shift 6 cyrillic kitty", keyBytes(key(KC_6, ModCtrl | ModShift, @"\x1e", @":"), false, 1), "\x1b[54;6u");
+        expect("ctrl shift slash cyrillic legacy", keyBytes(key(0x2C, ModCtrl | ModShift, @"\x7f", @","), false, 0), "\x7f");
+        expect("ctrl shift slash cyrillic kitty", keyBytes(key(0x2C, ModCtrl | ModShift, @"\x7f", @","), false, 1), "\x1b[47;6u");
+        expect("ctrl slash cyrillic legacy", keyBytes(key(0x2C, ModCtrl, @"\x1f", @"."), false, 0), "\x1f");
+        expect("ctrl slash cyrillic kitty", keyBytes(key(0x2C, ModCtrl, @"\x1f", @"."), false, 1), "\x1b[47;5u");
+
+        // Ctrl punctuation and digits: legacy C0 mappings and Kitty unshifted
+        // key codes (for OpenCode Ctrl+- / Ctrl+. and Codex/Claude bindings).
+        expect("ctrl minus legacy", keyBytes(key(0x1B, ModCtrl, @"-", @"-"), false, 0), "\x1f");
+        expect("ctrl minus kitty", keyBytes(key(0x1B, ModCtrl, @"-", @"-"), false, 1), "\x1b[45;5u");
+        expect("ctrl underscore legacy", keyBytes(key(0x1B, ModCtrl | ModShift, @"_", @"_"), false, 0), "\x1f");
+        expect("ctrl underscore kitty", keyBytes(key(0x1B, ModCtrl | ModShift, @"_", @"_"), false, 1), "\x1b[45;6u");
+        expectNil("ctrl period legacy", keyBytes(key(0x2F, ModCtrl, @"", @"."), false, 0));
+        expect("ctrl period kitty", keyBytes(key(0x2F, ModCtrl, @"", @"."), false, 1), "\x1b[46;5u");
+        expect("ctrl semicolon kitty", keyBytes(key(0x29, ModCtrl, @"", @";"), false, 1), "\x1b[59;5u");
+        expect("ctrl shift semicolon kitty", keyBytes(key(0x29, ModCtrl | ModShift, @"", @":"), false, 1), "\x1b[59;6u");
+        expect("ctrl comma kitty", keyBytes(key(0x2B, ModCtrl, @"", @","), false, 1), "\x1b[44;5u");
+        expect("ctrl equal kitty", keyBytes(key(0x18, ModCtrl, @"", @"="), false, 1), "\x1b[61;5u");
+        expect("ctrl grave kitty", keyBytes(key(0x32, ModCtrl, @"", @"`"), false, 1), "\x1b[96;5u");
+        expect("ctrl tilde legacy", keyBytes(key(0x32, ModCtrl | ModShift, @"~", @"~"), false, 0), "\x1e");
+        expect("ctrl tilde kitty", keyBytes(key(0x32, ModCtrl | ModShift, @"~", @"~"), false, 1), "\x1b[96;6u");
+        expect("ctrl shift 2 US legacy", keyBytes(key(KC_2, ModCtrl | ModShift, @"", @"@"), false, 0), nul1);
+        expect("ctrl shift 2 US kitty", keyBytes(key(KC_2, ModCtrl | ModShift, @"", @"@"), false, 1), "\x1b[50;6u");
+        expect("ctrl shift 6 US legacy", keyBytes(key(KC_6, ModCtrl | ModShift, @"", @"^"), false, 0), "\x1e");
+        expect("ctrl shift 6 US kitty", keyBytes(key(KC_6, ModCtrl | ModShift, @"", @"^"), false, 1), "\x1b[54;6u");
+        expect("ctrl shift slash US legacy", keyBytes(key(0x2C, ModCtrl | ModShift, @"", @"?"), false, 0), "\x7f");
+        expect("ctrl shift slash US kitty", keyBytes(key(0x2C, ModCtrl | ModShift, @"", @"?"), false, 1), "\x1b[47;6u");
+        expect("ctrl 3 legacy", keyBytes(key(KC_3, ModCtrl, @"", @"3"), false, 0), "\x1b");
+        expect("ctrl 3 kitty", keyBytes(key(KC_3, ModCtrl, @"", @"3"), false, 1), "\x1b[51;5u");
+        expect("ctrl 8 legacy", keyBytes(key(KC_8, ModCtrl, @"", @"8"), false, 0), "\x7f");
+        expect("ctrl 8 kitty", keyBytes(key(KC_8, ModCtrl, @"", @"8"), false, 1), "\x1b[56;5u");
+
+        // Codex / OpenCode / Claude Code editing and word deletion keys.
+        expect("ctrl J newline legacy", keyBytes(key(KC_J, ModCtrl, @"\n", @"j"), false, 0), "\n");
+        expect("ctrl J newline kitty", keyBytes(key(KC_J, ModCtrl, @"\n", @"j"), false, 1), "\x1b[106;5u");
+        expect("ctrl M newline legacy", keyBytes(key(KC_M, ModCtrl, @"\r", @"m"), false, 0), "\r");
+        expect("ctrl M newline kitty", keyBytes(key(KC_M, ModCtrl, @"\r", @"m"), false, 1), "\x1b[109;5u");
+        expect("ctrl shift backspace legacy", keyBytes(key(KC_Delete, ModCtrl | ModShift, @"\x08", @"\x08"), false, 0), "\x08");
+        expect("ctrl shift backspace kitty", keyBytes(key(KC_Delete, ModCtrl | ModShift, @"\x08", @"\x08"), false, 1), "\x1b[127;6u");
+        expect("ctrl delete forward word legacy", keyBytes(key(KC_ForwardDelete, ModCtrl, @"", @""), false, 0), "\x1b[3;5~");
+        expect("alt delete forward word legacy", keyBytes(key(KC_ForwardDelete, ModOpt, @"", @""), false, 0), "\x1b[3;3~");
+        expect("ctrl shift delete forward word", keyBytes(key(KC_ForwardDelete, ModCtrl | ModShift, @"", @""), false, 0), "\x1b[3;6~");
+        expect("ctrl left word legacy", keyBytes(key(KC_Left, ModCtrl, @"", @""), false, 0), "\x1b[1;5D");
+        expect("ctrl right word legacy", keyBytes(key(KC_Right, ModCtrl, @"", @""), false, 0), "\x1b[1;5C");
+        expect("alt up legacy", keyBytes(key(KC_Up, ModOpt, @"", @""), false, 0), "\x1b[1;3A");
+        expect("alt shift right selection", keyBytes(key(KC_Right, ModOpt | ModShift, @"", @""), true, 0), "\x1b[1;4C");
+        expect("insert", keyBytes(key(0x72, 0, @"", @""), false, 0), "\x1b[2~");
+        expect("shift insert", keyBytes(key(0x72, ModShift, @"", @""), false, 0), "\x1b[2;2~");
+
+        // Option text/dead-key composition and Command hotkeys stay with AppKit/IME.
+        expectNil("option D symbol stays text", keyBytes(key(KC_D, ModOpt, @"\u2202", @"d"), false, 1));
+        expectNil("option E dead key stays text", keyBytes(key(KC_E, ModOpt, @"\u00b4", @"e"), false, 0));
+        expectNil("cmd backspace stays hotkey", keyBytes(key(KC_Delete, ModCmd, @"\x7f", @"\x7f"), false, 1));
+
         // Mouse: SGR 1006.
         expect("SGR left press", mouseBytes(0, false, 0, 0, 0, true), "\x1b[<0;1;1M");
         expect("SGR left release", mouseBytes(0, true, 0, 0, 0, true), "\x1b[<0;1;1m");

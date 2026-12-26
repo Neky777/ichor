@@ -75,6 +75,17 @@ struct Viewport {
                 std::clamp<int64_t>(index(std::max(anchor, tip)) + 1, 0, n)};
     }
 
+    // Logical boundaries include retained history. Truncated portions
+    // above the ring and explicit newlines always end the selection.
+    int64_t lineStart(int64_t line) const {
+        while (line > first() && ichor_soft_wrapped(handle, ordinal(line))) --line;
+        return line;
+    }
+    int64_t lineEnd(int64_t line) const {
+        const auto last = top() + offset + rows - 1;
+        while (line < last && ichor_soft_wrapped(handle, ordinal(line + 1))) ++line;
+        return line;
+    }
     void begin(uint32_t x, uint32_t y, unsigned clicks, bool extend) {
         if (x >= cols || y >= rows) return;
         tip = {top() + y, x};
@@ -82,7 +93,10 @@ struct Viewport {
         anchored = true;
         anchor = tip;
         selecting = clicks >= 2;
-        if (clicks >= 3) { anchor.x = 0; tip.x = cols - 1; }
+        if (clicks >= 3) {
+            anchor = {lineStart(tip.line), 0};
+            tip = {lineEnd(tip.line), cols - 1};
+        }
         else if (clicks == 2) {
             std::vector<ichor_IchorCell> line(cols);
             if (!ichor_read_row(handle, ordinal(tip.line), line.data(), cols)) { selecting = false; return; }
@@ -97,6 +111,23 @@ struct Viewport {
             int mode = token(x);
             while (anchor.x && token(anchor.x - 1) == mode) --anchor.x;
             while (tip.x + 1 < cols && token(tip.x + 1) == mode) ++tip.x;
+            if (mode != 1) return;
+            while (!anchor.x && anchor.line > first()) {
+                uint32_t row = ordinal(anchor.line - 1);
+                uint32_t limit = ichor_wrap_columns(handle, row, 0);
+                if (limit <= 1 || limit > cols + 1 || !ichor_read_row(handle, row, line.data(), cols)) break;
+                uint32_t i = limit - 1;
+                while (i && token(i - 1) == mode) --i;
+                if (i == limit - 1) break;
+                anchor = {anchor.line - 1, i};
+            }
+            while (tip.line + 1 < top() + offset + rows) {
+                auto row = ordinal(tip.line);
+                if (ichor_wrap_columns(handle, row, 0) != tip.x + 2 ||
+                    !ichor_read_row(handle, row + 1, line.data(), cols) || token(0) != mode) break;
+                tip = {tip.line + 1, 0};
+                while (tip.x + 1 < cols && token(tip.x + 1) == mode) ++tip.x;
+            }
         }
     }
 
@@ -106,16 +137,20 @@ struct Viewport {
         auto a = std::min(anchor, tip), b = std::max(anchor, tip);
         if (a.line < first() || b.line >= top() + offset + rows) return result;
         std::vector<ichor_IchorCell> cells(cols);
+        bool join = false;
         for (int64_t i = a.line; i <= b.line; ++i) {
             uint32_t row = ordinal(i);
             if (!ichor_read_row(handle, row, cells.data(), cols)) return {};
             uint32_t start = i == a.line ? a.x : 0;
             uint32_t end = i == b.line ? b.x + 1 : cols;
             if (start && !cells[start].scalar) --start;
-            if (end == cols) {
+            if (i != a.line && !join) result.push_back('\n');
+            const uint32_t width = i < b.line ? ichor_wrap_columns(handle, row, 0) : 0;
+            join = width != 0;
+            if (join) end = std::min(end, width - 1);
+            else if (end == cols) {
                 while (end > start && cells[end-1].scalar == 32 && !cells[end-1].mark) --end;
             }
-            if (i != a.line) result.push_back('\n');
             for (uint32_t x = start; x < end; ++x) {
                 uint32_t seq[16];
                 auto n = cluster(handle, row, x, cells[x], seq);

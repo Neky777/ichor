@@ -1,0 +1,211 @@
+namespace ichor
+
+test "reflow joins the ring and screen but never joins CRLF or blank lines" {
+    let t = Terminal.new(4, 3, 12)
+    t.feed("abcd\r\n\r\n1234567890\r\nZ")
+    assert t.history_len() == 3 && t.history(2) == Option.Some("1234")
+    let rev = t.revision()
+    t.resize(10, 3)
+    assert t.needs_snapshot(rev) && t.history_len() == 1
+    assert t.history(0) == Option.Some("abcd") && t.line(0) == Option.Some("")
+    assert t.line(1) == Option.Some("1234567890") && t.line(2) == Option.Some("Z")
+    assert t.cursor_y() == 2 && t.cursor_x() == 1
+    t.resize(3, 3)
+    assert t.history_len() == 5
+    assert t.history(0) == Option.Some("abc") && t.history(1) == Option.Some("d")
+    assert t.history(2) == Option.Some("") && t.history(3) == Option.Some("123")
+    assert t.history(4) == Option.Some("456") && t.line(0) == Option.Some("789")
+    assert t.line(1) == Option.Some("0") && t.line(2) == Option.Some("Z")
+    t.resize(12, 5)
+    assert t.history_len() == 0 && t.line(0) == Option.Some("abcd")
+    assert t.line(2) == Option.Some("1234567890") && t.cursor_y() == 3
+}
+
+test "reflow restores the insertion point including delayed and saved wraps" {
+    let t = Terminal.new(8, 4, 4)
+    t.feed("\x1b[31mabcdefgh\x1b7")
+    t.resize(4, 4)
+    assert t.cursor_x() == 3 && t.cursor_y() == 1 && t.screen.cursor.pending
+    t.feed("́\x1b[0mij")
+    assert t.line(1) == Option.Some("efgh́") && t.line(2) == Option.Some("ij")
+    t.resize(12, 4)
+    assert t.cursor_x() == 10 && t.cursor_y() == 0 && !t.screen.cursor.pending
+    t.feed("\x1b8X")
+    assert t.cursor_x() == 9 && t.line(0) == Option.Some("abcdefgh́Xj")
+    assert t.cell(8, 0) == Option.Some(Cell { scalar: 88, style: Style { fg: 0x01000001 } })
+    t.feed("\x1b[5G")
+    t.resize(4, 4)
+    assert t.cursor_x() == 0 && t.cursor_y() == 1 && !t.screen.cursor.pending
+    t.feed("Y")
+    assert t.line(1) == Option.Some("Yfgh́")
+    t.resize(4, 3)
+    t.resize(10, 3)
+    assert t.line(0) == Option.Some("abcdYfgh́Xj") && t.cursor_x() == 5
+}
+
+test "reflow keeps written spaces but drops wide margin padding" {
+    let t = Terminal.new(4, 5, 6)
+    t.feed("abc中X\r\nab  中\r\nabc❤️!")
+    t.resize(12, 5)
+    assert t.line(0) == Option.Some("abc中X")
+    assert t.line(1) == Option.Some("ab  中")
+    assert t.line(2) == Option.Some("abc❤️!") && t.cursor_x() == 6
+    t.resize(3, 5)
+    t.resize(12, 5)
+    assert t.line(0) == Option.Some("abc中X") && t.line(1) == Option.Some("ab  中")
+    assert t.line(2) == Option.Some("abc❤️!")
+    t.feed("\r\n\x1b[10G")
+    t.resize(5, 6)
+    t.feed("Q")
+    t.resize(12, 5)
+    assert t.line(3) == Option.Some("         Q") && t.cursor_x() == 10
+}
+
+test "reflow retains full clusters and paints through one column and back" {
+    let seq = "ạ́中́👩🏽‍💻❤️🇷🇺1️⃣Z"
+    let t = Terminal.new(15, 3, 12)
+    t.feed("\x1b[38;2;1;2;3;44;1m")
+    t.feed(seq)
+    let first = t.cell(0, 0)
+    let wide = t.cell(2, 0)
+    let last = t.cell(11, 0)
+    t.resize(1, 3)
+    assert t.history_len() == 4 && t.history(1) == Option.Some("中́")
+    assert t.history(2) == Option.Some("👩🏽‍💻") && t.history(3) == Option.Some("❤️")
+    assert t.line(0) == Option.Some("🇷🇺") && t.line(1) == Option.Some("1️⃣")
+    assert t.line(2) == Option.Some("Z") && t.screen.cursor.pending
+    t.resize(3, 3)
+    t.resize(15, 3)
+    assert t.line(0) == Option.Some(seq) && t.history_len() == 0
+    assert t.cell(0, 0) == first && t.cell(11, 0) == last
+    for i in 1..6 { assert t.cell(2 * i, 0) == wide }
+    assert t.cursor_x() == 12 && t.cursor_y() == 0
+}
+
+test "reflow clips the oldest fragments once and reuses the bounded ring" {
+    let t = Terminal.new(6, 2, 2)
+    t.feed("0\r\n1\r\n2\r\n3\r\nabcdefghijklmnop")
+    assert t.history(0) == Option.Some("3") && t.history(1) == Option.Some("abcdef")
+    t.resize(3, 2)
+    assert t.history_len() == 2 && t.history(0) == Option.Some("ghi")
+    assert t.history(1) == Option.Some("jkl") && t.line(0) == Option.Some("mno")
+    assert t.line(1) == Option.Some("p")
+    t.feed("qrstu")
+    assert t.history(0) == Option.Some("jkl") && t.line(1) == Option.Some("stu")
+    t.resize(12, 2)
+    assert t.history_len() == 0 && t.line(0) == Option.Some("jklmnopqrstu")
+    assert t.cursor_x() == 11 && t.screen.cursor.pending
+    t.feed("v")
+    assert t.line(1) == Option.Some("v")
+    let zero = Terminal.new(12, 1, 0)
+    zero.feed("abcdefghijkl")
+    zero.resize(2, 1)
+    assert zero.history_len() == 0 && zero.line(0) == Option.Some("kl")
+    zero.resize(10, 2)
+    assert zero.line(0) == Option.Some("kl") && zero.cursor_x() == 2
+}
+
+test "reflow hidden primary while alternate screen remains physical" {
+    let t = Terminal.new(5, 3, 5)
+    t.feed("abcdefgh\r\nZ\x1b[?1049h12345\r\nab中")
+    t.resize(3, 3)
+    assert t.history_len() == 0 && t.line(0) == Option.Some("123")
+    assert t.line(1) == Option.Some("ab") && t.line(2) == Option.Some("")
+    t.feed("\x1b[?1049l")
+    assert t.history_len() == 1 && t.history(0) == Option.Some("abc")
+    assert t.line(0) == Option.Some("def") && t.line(1) == Option.Some("gh")
+    assert t.line(2) == Option.Some("Z") && t.cursor_x() == 1
+}
+
+test "reflow native ordinal flags, links, erasure and stale handles" {
+    let h = create(4, 2, 3)
+    assert feed_input(h, "\x1b]8;;test\x07abcd中efg\x1b]8;;\x07\r\nZ") != 0
+    assert soft_wrapped(h, 0) == 0 && soft_wrapped(h, 1) == 1
+    assert soft_wrapped(h, 2) == 1 && soft_wrapped(h, 3) == 0
+    assert soft_wrapped(h, 4) == 0 && soft_wrapped(h, 0xffffffff) == 0
+    assert resize_grid(h, 6, 2) != 0
+    assert soft_wrapped(h, 1) == 1 && soft_wrapped(h, 2) == 0
+    let buf: [u8; 4] = [0; 4]
+    assert link_at(h, 0, 5, mut buf) == 4 && buf[0] == 116 && buf[3] == 116
+    assert link_at(h, 1, 2, mut buf) == 4 && link_at(h, 2, 0, mut buf) == 0
+    assert feed_input(h, "\x1b[1;1H\x1b[2K") != 0 && soft_wrapped(h, 1) == 0
+    assert destroy(h) == 1 && soft_wrapped(h, 1) == 0
+}
+
+test "reflow clears obsolete wraps on hard motion and region edits" {
+    let h = create(3, 5, 1)
+    assert feed_input(h, "123456789xyz") != 0
+    assert soft_wrapped(h, 3) == 1
+    assert feed_input(h, "\x1b[1;1H\r\n") != 0
+    assert soft_wrapped(h, 1) == 0 && soft_wrapped(h, 2) == 1
+    assert feed_input(h, "\x1b[2;4r\x1b[S") != 0
+    assert soft_wrapped(h, 1) == 0 && soft_wrapped(h, 2) == 1 && soft_wrapped(h, 3) == 0
+    assert feed_input(h, "\x1b[T") != 0
+    assert soft_wrapped(h, 2) == 0 && soft_wrapped(h, 3) == 1
+    assert feed_input(h, "\x1b[2J") != 0
+    for i in 0..5 { assert soft_wrapped(h, i.to_u32()) == 0 }
+    assert destroy(h) == 1
+}
+
+test "reflow matches fresh streamed output at every target width" {
+    let raw = std.bytes.of_str("\x1b[1;36mabcdefghijklmnop  q\x1b[0m\r\n\r\nab❤️🇺🇸1️⃣👨‍👩‍👧‍👦x 👩🏽‍💻\r\n\x1b[38;2;12;34;56mБẹ́東京 ✌🏾✌️z")
+    let t = Terminal.new(7, 5, 80)
+    for i in 0..raw.len() { t.feed(raw[i..(i + 1)]) }
+    for width in 2..22 {
+        let reference = Terminal.new(width, 5, 80)
+        reference.feed(raw)
+        t.resize(width, 5)
+        assert t.history_len() == reference.history_len()
+        assert t.cursor_x() == reference.cursor_x() && t.cursor_y() == reference.cursor_y()
+        assert t.screen.cursor.pending == reference.screen.cursor.pending
+        for i in 0..t.screen.lines.len() {
+            let a = t.screen.index(i)
+            let b = reference.screen.index(i)
+            assert t.screen.lines[a].text() == reference.screen.lines[b].text()
+            assert (t.screen.lines[a].start == .Soft) == (reference.screen.lines[b].start == .Soft)
+            for x in 0..width {
+                assert t.screen.lines[a].cell(x) == reference.screen.lines[b].cell(x)
+            }
+        }
+    }
+}
+
+test "reflow does not turn lazy padding into rows after insert delete or erase" {
+    let t = Terminal.new(20, 4, 6)
+    t.feed("abc\r\x1b[@X\r\nzab\r\x1b[P\r\nx\x1b[16G\x1b[K\r\n!")
+    t.resize(4, 4)
+    assert t.history_len() == 0
+    assert t.line(0) == Option.Some("Xabc") && t.line(1) == Option.Some("ab")
+    assert t.line(2) == Option.Some("x") && t.line(3) == Option.Some("!")
+}
+
+test "reflow keeps the live cursor above overflowing text and saved cursor below" {
+    let t = Terminal.new(12, 3, 5)
+    t.feed("history\r\ntop\r\nabcdefghi\r\nxyz\x1b7\x1b[1;1H")
+    t.resize(3, 3)
+    assert t.cursor_y() == 0 && t.line(0) == Option.Some("top")
+    assert t.line(1) == Option.Some("abc") && t.line(2) == Option.Some("def")
+    t.feed("\x1b8")
+    assert t.cursor_y() == 2 && t.cursor_x() == 2
+}
+
+test "reflow keeps erased background bounded without inventing colored text" {
+    let t = Terminal.new(8, 2, 8)
+    t.feed("\x1b[41mA\x1b[K\x1b[0m\r\nB")
+    let red = Cell { style: Style { bg: 0x01000001 } }
+    t.resize(12, 2)
+    assert t.cell(7, 0) == Option.Some(red) && t.cell(8, 0) == Option.Some(Cell {})
+    t.resize(4, 2)
+    assert t.history_len() == 0 && t.line(0) == Option.Some("A") && t.cell(3, 0) == Option.Some(red)
+    t.resize(10, 2)
+    t.feed("\x1b[1;9Hq")
+    assert t.cell(3, 0) == Option.Some(red) && t.cell(4, 0) == Option.Some(Cell {})
+    assert t.line(0) == Option.Some("A       q")
+}
+
+test "reflow full width inserts keep their soft boundary" {
+    let t = Terminal.new(2, 3, 0)
+    t.feed("\x1b[4h中文")
+    t.resize(5, 3)
+    assert t.line(0) == Option.Some("中文") && t.cursor_x() == 4
+}

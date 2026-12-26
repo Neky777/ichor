@@ -56,20 +56,51 @@ inline char ansiBase(unsigned short code) {
     return size_t(code) < sizeof(table) ? table[code] : '\0';
 }
 
-// Map an ASCII key to its Ctrl code point (for CSI u) and legacy C0 byte.
-inline bool ctrlKey(unichar c, uint32_t &code, uint8_t &byte) {
-    if (c >= 'a' && c <= 'z') { code = c; byte = uint8_t(c - 'a' + 1); return true; }
-    if (c >= 'A' && c <= 'Z') { code = uint32_t(c + ('a' - 'A')); byte = uint8_t(c - 'A' + 1); return true; }
+// US ANSI shifted character for the physical-key fallback.
+inline char ansiShift(char c) {
+    if (c >= 'a' && c <= 'z') return char(c - 'a' + 'A');
+    if (c >= '1' && c <= '9') return "!@#$%^&*("[c - '1'];
     switch (c) {
-        case ' ': code = 32; byte = 0; return true;
-        case '@': code = 64; byte = 0; return true;
-        case '[': code = 91; byte = 27; return true;
-        case '\\': code = 92; byte = 28; return true;
-        case ']': code = 93; byte = 29; return true;
-        case '^': code = 94; byte = 30; return true;
-        case '_': code = 95; byte = 31; return true;
-        case '/': code = 47; byte = 31; return true;
-        case '?': code = 63; byte = 127; return true;
+        case '0': return ')';
+        case '-': return '_';
+        case '=': return '+';
+        case '[': return '{';
+        case ']': return '}';
+        case '\\': return '|';
+        case ';': return ':';
+        case '\'': return '"';
+        case ',': return '<';
+        case '.': return '>';
+        case '/': return '?';
+        case '`': return '~';
+        default: return c;
+    }
+}
+
+inline bool asciiLetter(unichar c, char &lower) {
+    if (c >= 'a' && c <= 'z') { lower = char(c); return true; }
+    if (c >= 'A' && c <= 'Z') { lower = char(c - 'A' + 'a'); return true; }
+    return false;
+}
+
+// Legacy terminal Ctrl mapping of produced ASCII characters to C0 bytes.
+inline bool ctrlByte(unichar c, uint8_t &byte) {
+    if (c >= 'a' && c <= 'z') { byte = uint8_t(c - 'a' + 1); return true; }
+    if (c >= 'A' && c <= 'Z') { byte = uint8_t(c - 'A' + 1); return true; }
+    switch (c) {
+        case ' ': case '2': case '@': byte = 0; return true;
+        case '3': byte = 27; return true;
+        case '4': byte = 28; return true;
+        case '5': byte = 29; return true;
+        case '6': case '^': byte = 30; return true;
+        case '7': byte = 31; return true;
+        case '8': byte = 127; return true;
+        case '/': case '-': case '_': byte = 31; return true;
+        case '[': byte = 27; return true;
+        case '\\': byte = 28; return true;
+        case ']': byte = 29; return true;
+        case '?': byte = 127; return true;
+        case '~': byte = 30; return true;
         default: return false;
     }
 }
@@ -77,8 +108,9 @@ inline bool ctrlKey(unichar c, uint32_t &code, uint8_t &byte) {
 } // namespace detail
 
 // keyBytes returns nil for Cmd, unknown keys, and printable text without Ctrl
-// (the caller handles text through interpretKeyEvents/IME). With kittyFlags
-// bit 0 (disambiguate), Esc, modified C0 keys and Ctrl combinations use CSI u.
+// (the caller handles text through interpretKeyEvents/IME, including Option
+// composed characters and dead keys). With kittyFlags bit 0 (disambiguate),
+// Esc, modified C0 keys and all Ctrl+ASCII combinations use CSI u.
 inline NSData *keyBytes(NSEvent *event, bool applicationCursor, uint32_t kittyFlags) {
     if (!event) return nil;
     const NSEventModifierFlags flags = event.modifierFlags;
@@ -107,6 +139,7 @@ inline NSData *keyBytes(NSEvent *event, bool applicationCursor, uint32_t kittyFl
             return detail::data(alt ? std::string("\x1b") + c : std::string(1, c));
         }
         case 0x75: return detail::data(detail::csiTilde(3, mod)); // Forward Delete
+        case 0x72: return detail::data(detail::csiTilde(2, mod)); // Insert (Help)
         case 0x73: return detail::data(detail::csiFinal('H', mod, app)); // Home
         case 0x77: return detail::data(detail::csiFinal('F', mod, app)); // End
         case 0x74: return detail::data(detail::csiTilde(5, mod)); // Page Up
@@ -132,22 +165,50 @@ inline NSData *keyBytes(NSEvent *event, bool applicationCursor, uint32_t kittyFl
 
     if (!ctrl) return nil; // printable text / unknown keys go to interpretKeyEvents/IME
 
-    // Ctrl+Space (NUL), Ctrl+A..Z, and the usual ASCII Ctrl punctuation.
-    uint32_t code = 0;
-    uint8_t byte = 0;
-    bool known = false;
+    // Resolve the physical unshifted ASCII key so Ctrl shortcuts survive
+    // Cyrillic and other non-ASCII layouts. ASCII letters use their labelled
+    // key; punctuation uses the US physical base, which also keeps Ctrl+?
+    // and Ctrl+_ on their unshifted key codes for Kitty CSI u.
     NSString *raw = event.charactersIgnoringModifiers;
-    if (raw.length == 1) known = detail::ctrlKey([raw characterAtIndex:0], code, byte);
-    if (!known) {
-        const char base = detail::ansiBase(event.keyCode);
-        if (base) known = detail::ctrlKey(static_cast<unichar>(static_cast<unsigned char>(base)), code, byte);
+    const bool hasRaw = raw.length == 1;
+    const unichar rawChar = hasRaw ? [raw characterAtIndex:0] : 0;
+    char base = 0;
+    char lower = 0;
+    if (hasRaw && detail::asciiLetter(rawChar, lower)) {
+        base = lower;
+    } else {
+        const char physical = detail::ansiBase(event.keyCode);
+        if (physical) base = physical;
+        else if (hasRaw && rawChar >= 0x20 && rawChar < 0x7f) base = static_cast<char>(rawChar);
     }
+
+    // Kitty disambiguation: every Ctrl+ASCII key uses its unshifted codepoint
+    // plus modifier flags, including punctuation such as Ctrl+. and Ctrl+-.
+    if (kitty) {
+        if (!base) return nil;
+        return detail::data(detail::csiU(static_cast<uint32_t>(static_cast<unsigned char>(base)), mod));
+    }
+
+    if (!base) return nil;
+    char produced = base;
+    if (!(base >= 'a' && base <= 'z')) {
+        const char shifted = detail::ansiShift(base);
+        if (shift) produced = shifted;
+        else if (hasRaw && rawChar == static_cast<unichar>(static_cast<unsigned char>(shifted)))
+            produced = shifted;
+    }
+    uint8_t byte = 0;
+    bool known = detail::ctrlByte(static_cast<unsigned char>(produced), byte);
+    if (!known && produced != base) known = detail::ctrlByte(static_cast<unsigned char>(base), byte);
     if (!known) {
         NSString *chars = event.characters;
-        if (chars.length == 1 && [chars characterAtIndex:0] == 0) { code = 32; byte = 0; known = true; }
+        if (chars.length == 1) {
+            const unichar c = [chars characterAtIndex:0];
+            if (c == 0) known = detail::ctrlByte(' ', byte);
+            else if (c < 0x20 || c == 0x7f) { byte = static_cast<uint8_t>(c); known = true; }
+        }
     }
     if (!known) return nil;
-    if (kitty) return detail::data(detail::csiU(code, mod));
     std::string out;
     if (alt) out += '\x1b';
     out += static_cast<char>(byte);
