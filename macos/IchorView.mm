@@ -26,7 +26,7 @@ static NSUInteger users;
 
 @implementation IchorView {
     CADisplayLink *_clock;
-    BOOL _dirty;
+    BOOL _dirty, _primed, _primeQueued;
     MTKView *_canvas;
     MetalGrid *_grid;
     NSFont *_baseFont;
@@ -153,6 +153,22 @@ static NSUInteger users;
 // The link follows the pane across screens. One empty tick puts it to
 // sleep. The weak proxy lets an idle pane and its Metal resources go away.
 - (void)scheduleFrame {
+    if (!self.window) return;
+    // A background launch may never receive a display tick. Submit the
+    // initial grid once after layout so the host can finish its handoff.
+    if (!_primed) {
+        if (_primeQueued) return;
+        _primeQueued = YES;
+        __weak IchorView *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            IchorView *view = weakSelf;
+            if (!view) return;
+            view->_primeQueued = NO;
+            if (!view->_primed && view.window && !view.isHiddenOrHasHiddenAncestor)
+                [view->_canvas draw];
+        });
+        return;
+    }
     if (!(self.window.occlusionState & NSWindowOcclusionStateVisible)) return;
     if (!_clock) {
         IchorFrameClock *target = [IchorFrameClock new];
@@ -219,7 +235,7 @@ static NSUInteger users;
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {}
 - (void)drawInMTKView:(MTKView *)view {
     if (!_port.rows || self.isHiddenOrHasHiddenAncestor || NSIsEmptyRect(view.bounds) ||
-        !(self.window.occlusionState & NSWindowOcclusionStateVisible)) return;
+        !self.window || (_primed && !(self.window.occlusionState & NSWindowOcclusionStateVisible))) return;
     // Keep AppKit responsive even when the GPU falls behind. The next
     // completion schedules one redraw of the newest grid, with no lost bytes.
     if (_inFlight >= 2) { _drawPending = YES; return; }
@@ -231,6 +247,7 @@ static NSUInteger users;
         else { _retries = 0; [self failed]; }
         return;
     }
+    _primed = YES;
     _dirty = NO;
     _retries = 0;
     _drawPending = NO;
@@ -267,6 +284,7 @@ static NSUInteger users;
 }
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
+    _primed = NO;
     [self resetFrameClock];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center removeObserver:self name:NSWindowDidBecomeKeyNotification object:nil];
@@ -329,7 +347,7 @@ static NSUInteger users;
         const auto now = CACurrentMediaTime();
         const bool recent = now < _echoUntil;
         if (!recent) _echoUntil = 0;
-        if (recent && _clock.paused && _inFlight < 2 && !_port.offset && _canvas && self.window &&
+        if (recent && (!_clock || _clock.paused) && _inFlight < 2 && !_port.offset && _canvas && self.window &&
             !self.isHiddenOrHasHiddenAncestor && (self.window.occlusionState & NSWindowOcclusionStateVisible) &&
             now - _lastImmediate >= 1. / MAX(1, _canvas.preferredFramesPerSecond)) {
             _lastImmediate = now;

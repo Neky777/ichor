@@ -2,7 +2,7 @@
 
 ## 0.5.0-dev · NEKYIA Alpha 18–21
 
-- Pace active panes on the current display, coalesce bursts into a two-drawable queue and retry transient drawable misses. Keep the direct typing path when idle.
+- Pace active panes on the current display, coalesce bursts into a two-drawable queue and retry transient drawable misses. Keep the direct typing path when idle. Complete the first frame even when the host window starts covered.
 - Add [mixed-load measurements](docs/alpha21.md) and [parser ownership experiments](docs/ownership.md).
 - Search the live grid and history in native macOS panes. Navigate between highlighted occurrences, respect soft wraps and return to the previous reading position on Escape. Extend combining and wide character coverage.
 - Expose a revision-based row mask through `ichor_changes` and a non-consuming 32-entry OSC 133 history through `ichor_command_events`. Keep existing snapshot and command mark ABIs.

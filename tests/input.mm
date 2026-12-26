@@ -48,11 +48,35 @@ static bool routesOnce() {
     return horizontal == 1 && diagonal == 1 && vertical == 1 && host.keyCalls == 1;
 }
 
+// A background launch can be covered for the entire renderer handoff.
+// Never order this window on screen, so the display link cannot drive it.
+static bool startsCovered() {
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,400,128)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    IchorView *view = [[IchorView alloc] initWithColumns:32 rows:4 history:10];
+    window.contentView = view;
+    __block bool ready = false;
+    view.firstFrame = ^{ ready = true; };
+    assert(!(window.occlusionState & NSWindowOcclusionStateVisible));
+    if (![view prepareDisplay] || ![view feed:[@"draft" dataUsingEncoding:NSUTF8StringEncoding]]) return false;
+    [window.contentView layoutSubtreeIfNeeded];
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:1];
+    while (!ready && until.timeIntervalSinceNow > 0) {
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    [view selectAll:nil];
+    bool ok = ready && [view.selectedText hasPrefix:@"draft"];
+    window.contentView = nil;
+    return ok;
+}
+
 int main() {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
         if (!routesOnce()) return 2;
+        if (!startsCovered()) { fputs("Missing initial frame or draft while covered\n", stderr); return 3; }
+        puts("PASS: initial frame and draft while the host window is covered");
         IchorView *v = [[IchorView alloc] initWithColumns:24 rows:4 history:6];
         assert(v && [v prepareDisplay] && !v.hasSelection);
         assert([v feed:[@"é 京都 👩🏽‍💻" dataUsingEncoding:NSUTF8StringEncoding]]);
