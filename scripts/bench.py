@@ -57,6 +57,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?")
     parser.add_argument("--baseline", action="append", default=[], metavar="NAME=PATH")
+    parser.add_argument("--engine", action="append", default=[], metavar="NAME=PATH",
+                        help="additional headless adapter accepting --memory")
     parser.add_argument("--reference", help="path to the locked vt100 adapter")
     parser.add_argument("--memory", action="store_true", help="use feed-only benchmark binaries")
     parser.add_argument("--runs", type=int, default=7)
@@ -73,6 +75,11 @@ def main():
         if not label or not path or label in commands or label == "vt100":
             parser.error("each baseline needs a unique NAME=PATH")
         commands[label] = [path, *flags]
+    for spec in args.engine:
+        label, _, path = spec.partition("=")
+        if not args.memory or not label or not path or label in commands or label == "vt100":
+            parser.error("each engine needs --memory and a unique NAME=PATH")
+        commands[label] = [path, "--memory"]
     if args.reference:
         commands["vt100"] = [args.reference] + (["--memory"] if args.memory else [])
 

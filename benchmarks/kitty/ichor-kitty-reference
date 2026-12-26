@@ -1,0 +1,16 @@
+#!/bin/sh
+# Benchmark-only wrapper for the headless kitty VT timing adapter.
+# Requires the official kitty.app extracted under .work/kitty/vendor/ (see README.md).
+set -eu
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH= cd -- "$script_dir/../.." && pwd)
+kitty_bin=${ICHOR_KITTY_EXE:-"$repo_root/.work/kitty/vendor/kitty.app/Contents/MacOS/kitty"}
+
+if [ ! -x "$kitty_bin" ]; then
+    echo "kitty executable not found: $kitty_bin (set ICHOR_KITTY_EXE or follow benchmarks/kitty/README.md)" >&2
+    exit 1
+fi
+
+export ICHOR_KITTY_ADAPTER="$script_dir/adapter.py"
+exec "$kitty_bin" +runpy 'import os, runpy; runpy.run_path(os.environ["ICHOR_KITTY_ADAPTER"], run_name="__main__")' "$@"

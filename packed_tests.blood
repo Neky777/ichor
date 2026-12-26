@@ -1,0 +1,53 @@
+namespace ichor
+
+test "every scalar accepted by the short two-byte path has positive unit width" {
+    for lead in 0xc2..0xe0 {
+        if !plain_pair(lead.to_u8()) { continue }
+        for tail in 0..64 {
+            let cp = ((lead - 0xc0) * 64 + tail).to_u32()
+            assert cell_width(cp) == 1
+        }
+    }
+}
+
+test "paint recycling preserves marks, RGB and wide continuations through resize" {
+    let t = Terminal.new(7, 2, 2)
+    t.feed("\x1b[38;2;1;2;3m中Á\x1b[0m")
+    let old = t.cell(2, 0)
+    for _ in 0..80 {
+        t.feed("\x1b[4G\x1b[31;1mЖ\x1b[32;4mX\x1b[0m")
+    }
+    assert t.cell(2, 0) == old
+    assert t.cell(1, 0) == Option.Some(Cell { scalar: 0, style: Style { fg: 0x02010203 } })
+    t.resize(6, 2)
+    assert t.line(0) == Option.Some("中ÁЖX")
+    assert t.cell(2, 0) == old && t.cell(3, 0) == Option.Some(Cell {
+        scalar: 0x416, style: Style { fg: 0x01000001, flags: 1 }
+    })
+    t.feed("\r\n\x1b[38;5;255m│\x1b[0m\r\n")
+    assert t.history(0) == Option.Some("中ÁЖX")
+    assert t.cell(0, 0) == Option.Some(Cell { scalar: 0x2502, style: Style { fg: 0x010000ff } })
+}
+
+test "whole blocks agree with fragmented input including cancelled and rejected CSI" {
+    let t = Terminal.new(37, 4, 3)
+    let reference = Terminal.new(37, 4, 3)
+    let data = std.bytes.of_str("\x1b[31;1m0123456789ABCDEF0abcdefghijklmnopq東京é\r\nabcdefghijklmn\x1b[33:2mЯ\x1b[1;2\x18T\x1b[32m╭──│中á\x1b[0m\x1b[?25l")
+    t.feed(data)
+    for i in 0..data.len() { reference.feed(data[i..(i+1)]) }
+    assert t.cursor_x() == reference.cursor_x() && t.cursor_y() == reference.cursor_y()
+    assert !t.cursor_visible() && !reference.cursor_visible()
+    for y in 0..4 {
+        for x in 0..37 { assert t.cell(x, y) == reference.cell(x, y) }
+    }
+}
+
+test "wide characters at a narrow right margin still use pending wrap" {
+    let t = Terminal.new(3, 3, 0)
+    t.feed("12京都")
+    assert t.line(0) == Option.Some("12") && t.line(1) == Option.Some("京")
+    assert t.line(2) == Option.Some("都")
+    let narrow = Terminal.new(1, 2, 0)
+    narrow.feed("中Я")
+    assert narrow.line(0) == Option.Some("�") && narrow.line(1) == Option.Some("Я")
+}

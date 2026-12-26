@@ -1,4 +1,6 @@
-# Terminal replay performance
+# ICHOR 0.1 replay performance
+
+These are historical measurements. See [Terminal Lab](lab.md) for the 0.2 comparison and its reproduction steps.
 
 On one Apple M1 Pro, ICHOR processed five synthetic output streams **3.50× to 10.93× as fast as** the vt100 0.18.1 adapter when both inputs were already in memory. For the two CLI programs, including startup, input and final JSON output, the speed ratio was **3.11× to 8.27×**. Peak process memory was similar on the long ASCII replay.
 

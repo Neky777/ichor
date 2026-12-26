@@ -1,0 +1,101 @@
+namespace ichor
+
+// Same-thread, generation-tagged handles. No native caller owns or sees
+// Blood buffers. Zero is reserved for a rejected call.
+@export("ichor_create")
+pub fn create(cols: u32, rows: u32, history: u32) -> u64 {
+    if cols == 0 || rows == 0 || cols.to_u64() > MAX_COLS || rows.to_u64() > MAX_ROWS
+        || history.to_u64() > MAX_HISTORY { return 0 }
+    let terminal = Terminal.new(cols.to_u64(), rows.to_u64(), history.to_u64())
+    std.hot.box_new(move terminal)
+}
+
+@export("ichor_destroy")
+pub fn destroy(handle: u64) -> u32 {
+    if std.hot.try_box_drop<Terminal>(handle) { 1 } else { 0 }
+}
+
+@export("ichor_feed")
+pub fn feed_input(handle: u64, bytes: [u8]) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    t.feed(bytes)
+    let rev = t.revision()
+    std.hot.box_put(handle, move t)
+    rev
+}
+
+@export("ichor_finish")
+pub fn finish_input(handle: u64) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    t.finish()
+    let rev = t.revision()
+    std.hot.box_put(handle, move t)
+    rev
+}
+
+@export("ichor_resize")
+pub fn resize_grid(handle: u64, cols: u32, rows: u32) -> u64 {
+    if cols == 0 || rows == 0 || cols.to_u64() > MAX_COLS || rows.to_u64() > MAX_ROWS { return 0 }
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    t.resize(cols.to_u64(), rows.to_u64())
+    let rev = t.revision()
+    std.hot.box_put(handle, move t)
+    rev
+}
+
+@repr(C) @derive(Copy)
+pub struct IchorView {
+    cols: u32
+    rows: u32
+    cursor_x: u32
+    cursor_y: u32
+    cursor_visible: u32
+    alternate: u32
+    history_rows: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct IchorCell {
+    scalar: u32
+    mark: u32
+    fg: u32
+    bg: u32
+    flags: u32
+}
+
+// Every reader keeps its own revision and its own cells. Unchanged rows
+// stay untouched in the caller's buffer, even on a cursor-only update.
+@export("ichor_snapshot")
+pub fn snapshot(handle: u64, since: u64, mut view: IchorView, mut cells: [IchorCell], mut dirty: [u8]) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let rev: u64 = 0
+    if cells.len() >= t.cols() * t.rows() && dirty.len() >= t.rows() {
+        view = IchorView {
+            cols: t.cols().to_u32()
+            rows: t.rows().to_u32()
+            cursor_x: t.cursor_x().to_u32()
+            cursor_y: t.cursor_y().to_u32()
+            cursor_visible: if t.cursor_visible() { 1 } else { 0 }
+            alternate: if t.alternate() { 1 } else { 0 }
+            history_rows: t.history_len().to_u32()
+        }
+        for y in 0..t.rows() {
+            dirty[y] = 0
+            if !t.changed(y, since) { continue }
+            dirty[y] = 1
+            for x in 0..t.cols() {
+                let .Some(c) = t.cell(x, y) else { continue }
+                cells[y * t.cols() + x] = IchorCell {
+                    scalar: c.scalar
+                    mark: c.mark
+                    fg: c.style.fg
+                    bg: c.style.bg
+                    flags: c.style.flags
+                }
+            }
+        }
+        rev = t.revision()
+    }
+    std.hot.box_put(handle, move t)
+    rev
+}

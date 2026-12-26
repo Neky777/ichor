@@ -30,26 +30,38 @@ fn Parser.is_ground(p: Parser) -> bool {
     p.mode == .Ground && p.remaining == 0
 }
 
+// Only these two-byte lead ranges are entirely made up of width-one
+// scalars. Others contain control or combining characters. Keep them on
+// the full width path even if the next byte looks like a continuation.
+@inline(always)
+fn plain_pair(lead: u8) -> bool {
+    (lead >= 0xc3 && lead <= 0xcb) || (lead >= 0xce && lead <= 0xd1)
+        || (lead >= 0xd3 && lead <= 0xd5)
+}
+
+@derive(Copy)
+struct Glyph { scalar: u32 = 0, width: u64 = 0 }
+
 // Look ahead without changing parser state. Only complete, canonical
-// two- or three-byte scalars of width one are safe inside a row run.
+// two- or three-byte scalars of positive width are safe inside a row run.
 // Zero leaves the entire sequence to step, including split or malformed UTF-8.
 @inline
-fn narrow_utf8(bytes: [u8], i: u64) -> u32 {
+fn run_glyph(bytes: [u8], i: u64) -> Glyph {
     let b = bytes[i]
-    if b < 0xc2 || b > 0xef || i + 1 >= bytes.len() { return 0 }
+    if b < 0xc2 || b > 0xef || i + 1 >= bytes.len() { return Glyph {} }
     let tail = bytes[i + 1]
-    if tail < 0x80 || tail > 0xbf { return 0 }
+    if tail < 0x80 || tail > 0xbf { return Glyph {} }
     let cp: u32 = 0
     if b < 0xe0 {
         cp = (b - 0xc0).to_u32() * 64 + (tail - 0x80).to_u32()
     } else {
-        if i + 2 >= bytes.len() { return 0 }
+        if i + 2 >= bytes.len() { return Glyph {} }
         let last = bytes[i + 2]
-        if last < 0x80 || last > 0xbf { return 0 }
+        if last < 0x80 || last > 0xbf { return Glyph {} }
         cp = (b - 0xe0).to_u32() * 4096 + (tail - 0x80).to_u32() * 64 + (last - 0x80).to_u32()
-        if cp < 0x0800 || (cp >= 0xd800 && cp <= 0xdfff) { return 0 }
+        if cp < 0x0800 || (cp >= 0xd800 && cp <= 0xdfff) { return Glyph {} }
     }
-    if cell_width(cp) == 1 { cp } else { 0 }
+    Glyph { scalar: cp, width: cell_width(cp) }
 }
 
 // Called only for non-ASCII bytes. Only valid leads can start a new scalar.
@@ -119,6 +131,7 @@ priv fn Parser.escape_byte(mut p: Parser, b: u8) -> Action {
 
 // Only params[..count] are active. No parameters gives count 0 and
 // params[0] == 0. Each explicit empty field contributes one zero.
+@inline
 priv fn Parser.csi_byte(mut p: Parser, b: u8) -> Action {
     if b >= 0x40 {
         let ignored = p.mode == .IgnoreCsi
@@ -156,6 +169,26 @@ priv fn Parser.clear_fields(mut p: Parser) {
     p.params[0] = 0
     p.prefix = 0
     p.intermediate = 0
+}
+
+@derive(Copy)
+struct CsiSpan { used: u64, final_byte: u8 = 0 }
+
+// Entered only for ESC [ in Ground. Keep the existing state machine
+// responsible for all parameters, including overflow and private markers.
+// A partial sequence, cancellation or embedded control resumes in step.
+fn Parser.csi_span(mut p: Parser, bytes: [u8]) -> CsiSpan {
+    p.clear_fields()
+    p.mode = .Csi
+    let i: u64 = 2
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b < 32 || b >= 127 { break }
+        i += 1
+        if p.csi_byte(b) is .Csi(code) { return CsiSpan { used: i, final_byte: code } }
+        if p.mode == .Ground { break }
+    }
+    CsiSpan { used: i }
 }
 
 /// Consumes one byte. Inspect count, params, prefix and intermediate on

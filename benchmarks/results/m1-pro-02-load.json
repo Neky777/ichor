@@ -1,0 +1,74 @@
+{
+  "platform": "macOS 27.0.1 arm64",
+  "cpu": "Apple M1 Pro",
+  "memory_gib": 16,
+  "base": "cd0d0e2277c66b5339721e40a96b719b5c46c47a",
+  "metal": {
+    "device": "Apple M1 Pro",
+    "width": 2160,
+    "height": 1216,
+    "frames": 120,
+    "p50_ms": 0.5288,
+    "p95_ms": 1.5751,
+    "p99_ms": 2.7407
+  },
+  "pty": [
+    {
+      "sessions": 1,
+      "samples": 160,
+      "background_MB_s": 0.0,
+      "p50_ms": 0.121,
+      "p95_ms": 0.782,
+      "p99_ms": 2.597,
+      "max_ms": 3.631,
+      "peak_rss_before_bytes": [
+        7290880,
+        7323648,
+        7307264
+      ],
+      "peak_rss_bytes": [
+        3080192,
+        3080192,
+        3063808
+      ]
+    },
+    {
+      "sessions": 50,
+      "samples": 160,
+      "background_MB_s": 5.48,
+      "p50_ms": 0.151,
+      "p95_ms": 2.024,
+      "p99_ms": 5.347,
+      "max_ms": 6.067,
+      "peak_rss_before_bytes": [
+        259653632,
+        259719168,
+        259735552
+      ],
+      "peak_rss_bytes": [
+        48644096,
+        48611328,
+        48627712
+      ]
+    },
+    {
+      "sessions": 100,
+      "samples": 160,
+      "background_MB_s": 10.47,
+      "p50_ms": 0.163,
+      "p95_ms": 1.885,
+      "p99_ms": 4.835,
+      "max_ms": 20.403,
+      "peak_rss_before_bytes": [
+        517308416,
+        517275648,
+        517210112
+      ],
+      "peak_rss_bytes": [
+        94961664,
+        94961664,
+        94961664
+      ]
+    }
+  ]
+}

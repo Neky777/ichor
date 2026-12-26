@@ -1,0 +1,64 @@
+namespace ichor
+
+// A Unicode scalar fits in 21 bits. The upper eleven bits select the
+// default style (0), an indexed foreground (1..256) or row-local paint.
+// A zero scalar still marks the second cell of a wide glyph.
+const SCALAR_MASK: u32 = 0x1fffff
+priv const INDEXED: u32 = 256
+@derive(Copy, Eq)
+struct Paint {
+    style: Style
+    mark: u32
+}
+
+fn Row.cell(row: Row, at: u64) -> Cell {
+    if at >= row.written { return Cell { style: Style { bg: row.blank_bg } } }
+    let word = row.cells[at]
+    let tag = word >> 21
+    if tag == 0 { return Cell { scalar: word } }
+    let scalar = word & SCALAR_MASK
+    if tag <= INDEXED {
+        return Cell { scalar, style: Style { fg: 0x01000000u32 | (tag - 1) } }
+    }
+    let p = row.paints[(tag - INDEXED - 1).to_u64()]
+    Cell { scalar, mark: p.mark, style: p.style }
+}
+
+// A long-running redraw can replace a single cell with arbitrarily many
+// distinct colors. Rebuild from the live prefix before allocating another
+// tag. At most MAX_COLS paints survive, with room for at least half a row
+// of further changes. 256 + 1024 + 512 + 8 fits the 11-bit tag.
+priv fn Row.repack(mut row: Row) {
+    let old = move row.paints
+    row.paints = Vec.new<Paint>()
+    for i in 0..row.written {
+        let word = row.cells[i]
+        let tag = word >> 21
+        if tag <= INDEXED { continue }
+        let p = old[(tag - INDEXED - 1).to_u64()]
+        let n = row.paints.len()
+        if n == 0 || row.paints[n - 1] != p { row.paints.push(p) }
+        row.cells[i] = (word & SCALAR_MASK) | ((INDEXED + row.paints.len().to_u32()) << 21)
+    }
+}
+
+fn Row.paint(mut row: Row, style: Style, mark: u32) -> u32 {
+    if mark == 0 && style.bg == 0 && style.flags == 0 {
+        if style.fg == 0 { return 0 }
+        if style.fg >> 8 == 0x010000 {
+            return ((style.fg & 255) + 1) << 21
+        }
+    }
+    let p = Paint { style, mark }
+    let n = row.paints.len()
+    if n > 0 && row.paints[n - 1] == p { return (INDEXED + n.to_u32()) << 21 }
+    if n >= row.cells.len() + row.cells.len() / 2 + 8 { row.repack() }
+    row.paints.push(p)
+    (INDEXED + row.paints.len().to_u32()) << 21
+}
+
+fn Row.store(mut row: Row, x: u64, c: Cell) {
+    let tag = row.paint(c.style, c.mark)
+    row.cells[x] = c.scalar | tag
+    row.written = std.num.max(row.written, x + 1)
+}

@@ -1,0 +1,238 @@
+#import "MetalGrid.h"
+#import <CoreText/CoreText.h>
+#include <algorithm>
+#include <unordered_map>
+#include <vector>
+
+// The GPU composites a background, a glyph mask, decorations and the cursor
+// in one instanced pass. Coordinates are integral backing pixels.
+static NSString *const shader = @R"metal(
+#include <metal_stdlib>
+using namespace metal;
+struct Tile { uint pos, width, slot, fg, bg, flags; };
+struct Varying {
+    float4 pos [[position]];
+    float2 px;
+    uint2 uv [[flat]];
+    uint fg [[flat]];
+    uint bg [[flat]];
+    uint flags [[flat]];
+};
+vertex Varying grid_quad(uint v [[vertex_id]], uint i [[instance_id]],
+                    constant uint4 &size [[buffer(0)]], device const Tile *tiles [[buffer(1)]]) {
+    Tile t = tiles[i];
+    float2 corner = float2(v & 1, v >> 1);
+    float2 local = corner * float2(size.x * t.width, size.y);
+    float2 origin = float2(t.pos & 65535, t.pos >> 16) * float2(size.xy);
+    float2 p = (origin + local) / float2(size.zw);
+    Varying o;
+    o.pos = float4(p.x * 2 - 1, 1 - p.y * 2, 0, 1);
+    o.px = local;
+    o.uv = uint2((t.slot % 64) * 2 * size.x, (t.slot / 64) * size.y);
+    o.fg = t.fg; o.bg = t.bg; o.flags = t.flags;
+    return o;
+}
+float3 rgb(uint c) {
+    return float3(c >> 16, (c >> 8) & 255, c & 255) / 255.0;
+}
+fragment float4 ink(Varying in [[stage_in]], texture2d<float, access::read> atlas [[texture(0)]],
+                    constant uint4 &size [[buffer(0)]]) {
+    uint2 pixel = uint2(in.px);
+    uint f = in.flags;
+    float3 fg = rgb(in.fg), bg = rgb(in.bg);
+    if (f & 2) fg = mix(bg, fg, 0.56);
+    if (f & 32) { float3 tmp = fg; fg = bg; bg = tmp; }
+    float a = in.uv.x || in.uv.y ? atlas.read(in.uv + pixel).r : 0.0;
+    uint thickness = max(1u, size.y / 18u);
+    if ((f & 8) && pixel.y >= size.y - thickness * 2 && pixel.y < size.y - thickness) a = 1;
+    if ((f & 128) && pixel.y >= size.y / 2 && pixel.y < size.y / 2 + thickness) a = 1;
+    if (f & 64) a = 0;
+    if (f & 256) { fg = float3(0.0); bg = float3(0.94); }
+    return float4(mix(bg, fg, a), 1);
+}
+)metal";
+
+struct Tile { uint32_t pos, width, slot, fg, bg, flags; };
+static uint32_t color(uint32_t c, uint32_t fallback) {
+    static const uint32_t ansi[] = {
+        0x101012,0xec6973,0x8fd5ab,0xecc587,0x78aff9,0xcc9ae6,0x83d3df,0xdedee1,
+        0x737379,0xff8690,0xa9e6bf,0xf9d694,0x9cc6ff,0xd4b1f4,0xa9eded,0xffffff
+    };
+    if (!c) return fallback;
+    if (c >> 24 == 2) return c & 0xffffff;
+    int n = c & 255;
+    if (n < 16) return ansi[n];
+    if (n >= 232) return (8 + 10 * (n - 232)) * 0x010101;
+    n -= 16;
+    auto ramp = [](int v) { return v ? 55 + 40 * v : 0; };
+    return (ramp(n / 36) << 16) | (ramp(n / 6 % 6) << 8) | ramp(n % 6);
+}
+
+@implementation MetalGrid {
+    uint64_t _handle, _revision;
+    CGFloat _scale;
+    id<MTLCommandQueue> _queue;
+    id<MTLRenderPipelineState> _pipeline;
+    id<MTLTexture> _atlas;
+    NSFont *_fonts[4];
+    std::unordered_map<uint64_t, uint32_t> _slots;
+    std::vector<uint8_t> _mask, _dirty;
+    std::vector<ichor_IchorCell> _cells;
+    ichor_IchorView _view;
+    id<MTLBuffer> _buffers[3];
+    dispatch_semaphore_t _free;
+    unsigned _next;
+}
+
+- (instancetype)initWithTerminal:(uint64_t)handle scale:(CGFloat)scale {
+    if (!(self = [super init])) return nil;
+    _handle = handle;
+    _device = MTLCreateSystemDefaultDevice();
+    _queue = [_device newCommandQueue];
+    if (!_queue) { NSLog(@"Metal device unavailable"); return nil; }
+    NSError *error = nil;
+    id<MTLLibrary> library = [_device newLibraryWithSource:shader options:nil error:&error];
+    if (!library) { NSLog(@"%@", error); return nil; }
+    MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];
+    descriptor.vertexFunction = [library newFunctionWithName:@"grid_quad"];
+    descriptor.fragmentFunction = [library newFunctionWithName:@"ink"];
+    descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    _pipeline = [_device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if (!_pipeline) { NSLog(@"%@", error); return nil; }
+    _free = dispatch_semaphore_create(3);
+    [self setBackingScale:scale];
+    return self;
+}
+
+- (void)resetAtlas {
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+              width:_tileWidth * 128 height:_tileHeight * 64 mipmapped:NO];
+    desc.usage = MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModeShared;
+    // The command buffer retains old pages until their last draw completes.
+    _atlas = [_device newTextureWithDescriptor:desc];
+    _slots.clear();
+}
+
+- (void)setBackingScale:(CGFloat)scale {
+    _scale = scale;
+    _tileWidth = lround(9 * scale);
+    _tileHeight = lround(19 * scale);
+    _mask.resize(_tileWidth * 2 * _tileHeight);
+    for (unsigned i = 0; i < 4; ++i) {
+        NSFont *font = [NSFont monospacedSystemFontOfSize:14 * scale weight:(i & 1) ? NSFontWeightBold : NSFontWeightRegular];
+        _fonts[i] = (i & 2) ? [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSItalicFontMask] : font;
+    }
+    [self resetAtlas];
+}
+
+- (BOOL)resizeWidth:(NSUInteger)width height:(NSUInteger)height scale:(CGFloat)scale {
+    if (_scale != scale) [self setBackingScale:scale];
+    NSUInteger cols = MIN(1024, MAX(1, width / _tileWidth));
+    NSUInteger rows = MIN(512, MAX(1, height / _tileHeight));
+    if (_columns == cols && _rows == rows) return YES;
+    if (!ichor_resize(_handle, (uint32_t)cols, (uint32_t)rows)) return NO;
+    _columns = cols; _rows = rows;
+    _cells.resize(cols * rows);
+    _dirty.resize(rows);
+    _revision = 0;
+    return YES;
+}
+
+// Rasterize only on cache misses. CoreText handles font fallback and combines
+// the base with its mark. One slot has room for a double-width glyph.
+- (uint32_t)glyph:(ichor_IchorCell)c width:(uint32_t)width {
+    if ((c.scalar == 32 && !c.mark) || !c.scalar) return 0;
+    unsigned face = (c.flags & 1) | ((c.flags & 4) >> 1);
+    uint64_t key = c.scalar | (uint64_t(c.mark) << 21) | (uint64_t(face) << 42) | (uint64_t(width) << 44);
+    auto found = _slots.find(key);
+    if (found != _slots.end()) return found->second;
+    uint32_t slot = (uint32_t)_slots.size() + 1;
+    @autoreleasepool {
+        uint32_t scalars[] = {c.scalar, c.mark};
+        NSString *text = [[NSString alloc] initWithBytes:scalars length:c.mark ? 8 : 4 encoding:NSUTF32LittleEndianStringEncoding];
+        if (!text) return 0;
+        NSFont *font = _fonts[face];
+        NSAttributedString *attr = [[NSAttributedString alloc] initWithString:text attributes:@{
+            NSFontAttributeName:font, NSForegroundColorAttributeName:NSColor.whiteColor
+        }];
+        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr);
+        const NSUInteger pitch = 2 * _tileWidth;
+        std::fill(_mask.begin(), _mask.end(), 0);
+        CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+        CGContextRef ctx = CGBitmapContextCreate(_mask.data(), pitch, _tileHeight, 8, pitch, gray, kCGImageAlphaNone);
+        CGColorSpaceRelease(gray);
+        if (!ctx) { CFRelease(line); return 0; }
+        CGContextSetShouldSmoothFonts(ctx, false);
+        CGFloat baseline = round((_tileHeight - font.ascender - font.descender) / 2);
+        CGFloat advance = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+        CGFloat left = round((_tileWidth * width - advance) / 2);
+        CGContextSetTextPosition(ctx, left, baseline);
+        CTLineDraw(line, ctx);
+        CFRelease(line);
+        CGContextRelease(ctx);
+        [_atlas replaceRegion:MTLRegionMake2D(slot % 64 * pitch, slot / 64 * _tileHeight, pitch, _tileHeight)
+                  mipmapLevel:0 withBytes:_mask.data() bytesPerRow:pitch];
+    }
+    _slots.emplace(key, slot);
+    return slot;
+}
+
+- (id<MTLCommandBuffer>)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable {
+    if (!target || !_atlas || !_columns) return nil;
+    _revision = ichor_snapshot(_handle, _revision, &_view, _cells.data(), _cells.size(),
+                               _dirty.data(), _dirty.size());
+    if (!_revision || _view.cols != _columns || _view.rows != _rows) return nil;
+    id<MTLCommandBuffer> cb = [_queue commandBuffer];
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = target;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0,0,0,1);
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> encoder = [cb renderCommandEncoderWithDescriptor:pass];
+    if (!encoder) return nil;
+    dispatch_semaphore_wait(_free, DISPATCH_TIME_FOREVER);
+    unsigned n = _next++ % 3;
+    NSUInteger length = _cells.size() * sizeof(Tile);
+    if (_buffers[n].length < length) _buffers[n] = [_device newBufferWithLength:length options:MTLResourceStorageModeShared];
+    id<MTLBuffer> buffer = _buffers[n];
+    if (!buffer) { [encoder endEncoding]; dispatch_semaphore_signal(_free); return nil; }
+    Tile *tiles = static_cast<Tile *>(buffer.contents);
+    uint32_t sizes[] = {(uint32_t)_tileWidth,(uint32_t)_tileHeight,(uint32_t)target.width,(uint32_t)target.height};
+    [encoder setRenderPipelineState:_pipeline];
+    [encoder setVertexBytes:sizes length:sizeof sizes atIndex:0];
+    [encoder setFragmentBytes:sizes length:sizeof sizes atIndex:0];
+    NSUInteger first = 0, count = 0;
+    auto flush = [&]() {
+        if (count == first) return;
+        [encoder setVertexBuffer:buffer offset:first * sizeof(Tile) atIndex:1];
+        [encoder setFragmentTexture:_atlas atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:count - first];
+        first = count;
+    };
+    for (uint32_t y = 0; y < _rows; ++y) {
+        for (uint32_t x = 0; x < _columns; ++x) {
+            size_t index = y * _columns + x;
+            const auto &c = _cells[index];
+            if (!c.scalar) continue;
+            uint32_t width = x+1 < _columns && !_cells[index + 1].scalar ? 2 : 1;
+            bool cursor = _view.cursor_visible && y == _view.cursor_y && x <= _view.cursor_x && _view.cursor_x < x + width;
+            if (c.scalar == 32 && !c.mark && !c.bg && !(c.flags & 0xac) && !cursor) continue;
+            if (_slots.size() == 4095) { flush(); [self resetAtlas]; }
+            uint32_t glyph = [self glyph:c width:width];
+            tiles[count++] = Tile{x | (y << 16), width, glyph, color(c.fg, 0xededee),
+                                  color(c.bg, 0), c.flags | (cursor ? 256u : 0u)};
+        }
+    }
+    flush();
+    [encoder endEncoding];
+    if (drawable) [cb presentDrawable:drawable];
+    dispatch_semaphore_t available = _free;
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        if (completed.error) NSLog(@"Metal: %@", completed.error);
+        dispatch_semaphore_signal(available);
+    }];
+    [cb commit];
+    return cb;
+}
+@end

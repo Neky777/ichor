@@ -7,3 +7,4 @@ __pycache__/
 *.pyc
 
 /benchmarks/vt100/target/
+/benchmarks/alacritty/target/
