@@ -4,6 +4,7 @@
 #import <MetalKit/MetalKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <cassert>
+#include <cfloat>
 #include <mach/mach.h>
 
 @interface OffscreenWindow : NSWindow
@@ -125,7 +126,28 @@ int main() {
         assert(colors > detached && ready == 1 && !window.visible);
         assert([view.liveRows.lastObject hasPrefix:@"draft-restored-detached"]);
         assert(![[view valueForKey:@"inFlight"] unsignedIntValue]);
+
+        // While the link is active, a repaint elsewhere can arrive before
+        // the PTY echo. Check submissions synchronously, without a tick.
+        [view followOutput];
+        feed(@"\0337\033[1;1Hstream\0338");
+        __block NSUInteger keys = 0;
+        view.sendInput = ^(NSData *bytes) {
+            assert([bytes isEqual:[@"x" dataUsingEncoding:NSUTF8StringEncoding]]);
+            ++keys;
+        };
+        [view insertText:@"x" replacementRange:NSMakeRange(NSNotFound, 0)];
+        // Keep the test independent of wall time if the process is suspended.
+        [view setValue:@(DBL_MAX) forKey:@"echoUntil"];
+        feed(@"\0337\033[2;1Hmore\0338");
+        assert(keys == 1 && [view.liveRows.lastObject isEqual:@"draft-restored-detached"]);
+        assert([[view valueForKey:@"dirty"] boolValue] && ![[view valueForKey:@"inFlight"] unsignedIntValue]);
+        feed(@"x");
+        assert([view.liveRows.lastObject isEqual:@"draft-restored-detachedx"]);
+        assert(![[view valueForKey:@"dirty"] boolValue] && [[view valueForKey:@"inFlight"] unsignedIntValue] == 1);
+        feed(@"y");
+        assert([[view valueForKey:@"dirty"] boolValue] && [[view valueForKey:@"inFlight"] unsignedIntValue] == 1);
         [view removeFromSuperview];
-        puts("PASS: covered handoff, release, parser, history, find, grace, late completion and wake");
+        puts("PASS: covered handoff, release, parser, history, find, grace, late completion, wake and echo priority");
     }
 }

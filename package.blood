@@ -1,6 +1,6 @@
 Package {
     name: "ichor"
-    version: "0.6.0-dev"
+    version: "0.8.0-dev"
     entry: "ichor.main"
     ffi: Ffi { symbols: ["ichor_*"] }
 }

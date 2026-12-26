@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0-dev · NEKYIA Alpha 26–35
+
+- During continuous output, let a cursor change or a change on the input row submit an early frame. Display only events received from the PTY. Keep display synchronization enabled.
+- Store compact scrollback for more narrow and medium-width log lines. Move retained cells when only the height changes. The C ABI is unchanged.
+- Add a deterministic agent-style replay and history benchmarks for narrow panes and resizing. The [measurement notes](docs/alpha35.md) include the timing boundaries, raw samples and a direct comparison with 0.6.
+
 ## 0.6.0-dev · NEKYIA Alpha 22–25
 
 - Release Metal resources for panes hidden or covered for two seconds while preserving the parser and search. Recreate the display from the current grid when it becomes visible.

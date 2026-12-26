@@ -11,6 +11,7 @@
 
 // Blood handles and AppKit surfaces have the same main-thread lifetime.
 static NSUInteger users;
+static constexpr NSUInteger maxRows = 512;
 @interface IchorView () <MTKViewDelegate>
 @end
 
@@ -37,6 +38,8 @@ static NSUInteger users;
     BOOL _registered, _drawPending;
     unsigned _inFlight, _retries;
     CFTimeInterval _echoUntil, _lastImmediate;
+    uint64_t _echoRevision;
+    ichor_IchorView _inputView;
     CGFloat _remainder;
     uint32_t _modes;
     BOOL _focused;
@@ -58,7 +61,7 @@ static NSUInteger users;
 
 - (instancetype)initWithColumns:(NSUInteger)cols rows:(NSUInteger)rows history:(NSUInteger)history {
     if (!(self = [super initWithFrame:NSMakeRect(0, 0, 9 * cols, 19 * rows)])) return nil;
-    if (!NSThread.isMainThread || !cols || !rows || cols > 1024 || rows > 512 || history > 100000) return nil;
+    if (!NSThread.isMainThread || !cols || !rows || cols > 1024 || rows > maxRows || history > 100000) return nil;
     if (!users && blood_thread_enter() != 0) return nil;
     ++users;
     _registered = YES;
@@ -285,7 +288,7 @@ static NSUInteger users;
     [self scheduleFrame];
 }
 - (BOOL)setColumns:(NSUInteger)cols rows:(NSUInteger)rows {
-    if (!cols || !rows || cols > 1024 || rows > 512) return NO;
+    if (!cols || !rows || cols > 1024 || rows > maxRows) return NO;
     CGFloat scale = self.window.backingScaleFactor ?: NSScreen.mainScreen.backingScaleFactor ?: 1;
     CGSize size = CGSizeMake(cols * lround((_cellSize.width ?: 9) * scale),
                              rows * lround((_cellSize.height ?: 19) * scale));
@@ -382,6 +385,8 @@ static NSUInteger users;
     _clock = nil;
     _dirty = NO;
     _retries = 0;
+    _echoRevision = 0;
+    _lastImmediate = 0;
 }
 - (void)windowChanged:(NSNotification *)note {
     if ([note.name isEqual:NSWindowDidChangeScreenNotification]) [self resetFrameClock];
@@ -392,6 +397,7 @@ static NSUInteger users;
     BOOL focused = self.window.isKeyWindow && self.window.firstResponder == (self.inputTarget ?: self);
     if (_focused == focused) return;
     _focused = focused;
+    if (!focused) _echoRevision = 0;
     if ((_modes & 16) && self.sendInput) self.sendInput([NSData dataWithBytes:focused ? "\033[I" : "\033[O" length:3]);
     [self invalidateFrame];
 }
@@ -405,6 +411,43 @@ static NSUInteger users;
     dispatch_async(dispatch_get_main_queue(), ^{ [self updateFocus]; });
     return YES;
 }
+
+// A stream can repaint other rows before the PTY responds. Remember the
+// pre-input cursor and revision without retaining any keystrokes.
+- (void)sendKeyboardInput:(NSData *)bytes {
+    if (!bytes.length || !self.sendInput) return;
+    _echoRevision = 0;
+    if (_primed && _hasFrame && [self displayVisible]) {
+        _echoRevision = ichor_active_view(_port.handle, &_inputView);
+        _echoUntil = CACurrentMediaTime() + 0.050;
+    }
+    self.sendInput(bytes);
+}
+
+- (BOOL)consumeEchoPriority {
+    const auto now = CACurrentMediaTime();
+    if (now >= _echoUntil || _port.offset || _retries || ![self displayVisible]) {
+        _echoRevision = 0;
+        return NO;
+    }
+    // This independent change mask never advances the Metal snapshot.
+    // Include edits at a stationary cursor (e.g. the right margin).
+    ichor_IchorView live;
+    uint8_t dirty[maxRows];
+    if (!ichor_changes(_port.handle, _echoRevision, &live, dirty, sizeof dirty) ||
+        live.cursor_y >= live.rows || live.rows != _inputView.rows || live.cols != _inputView.cols ||
+        live.alternate != _inputView.alternate) {
+        _echoRevision = 0;
+        return NO;
+    }
+    if (live.cursor_x == _inputView.cursor_x && live.cursor_y == _inputView.cursor_y &&
+        !dirty[live.cursor_y]) return NO;
+    _echoRevision = 0;
+    if (now - _lastImmediate < 1. / MAX(1, _canvas.preferredFramesPerSecond)) return NO;
+    _lastImmediate = now;
+    return YES;
+}
+
 - (BOOL)feed:(NSData *)data {
     if (!data.length) return YES;
     if (!ichor_feed(_port.handle, (const uint8_t *)data.bytes, data.length) || !_port.sync(_port.cols, _port.rows)) return NO;
@@ -418,21 +461,10 @@ static NSUInteger users;
         NSString *value = [[NSString alloc] initWithBytes:buf length:count encoding:NSUTF8StringEncoding];
         if (value) self.titleChanged(value);
     }
-    // An idle pane can submit immediately after typing. During a burst
-    // the next display tick picks up both the stream and any echoed key.
-    if (_echoUntil) {
-        const auto now = CACurrentMediaTime();
-        const bool recent = now < _echoUntil;
-        if (!recent) _echoUntil = 0;
-        if (recent && (!_clock || _clock.paused) && _inFlight < 2 && !_port.offset && _canvas &&
-            [self displayVisible] &&
-            now - _lastImmediate >= 1. / MAX(1, _canvas.preferredFramesPerSecond)) {
-            _lastImmediate = now;
-            [_canvas draw];
-            return YES;
-        }
-    }
-    [self invalidateFrame];
+    // Pull one draw forward even when the display link is active. The
+    // delegate clears coalesced damage or defers to an in-flight completion.
+    if (_echoRevision && [self consumeEchoPriority]) [_canvas draw];
+    else [self invalidateFrame];
     return YES;
 }
 
@@ -792,11 +824,7 @@ static NSUInteger users;
 - (void)sendString:(NSString *)text {
     if (!text.length || !self.sendInput) return;
     [self followOutput];
-    NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
-    if (bytes.length) {
-        _echoUntil = CACurrentMediaTime() + 0.050;
-        self.sendInput(bytes);
-    }
+    [self sendKeyboardInput:[text dataUsingEncoding:NSUTF8StringEncoding]];
 }
 - (void)paste:(id)sender {
     if (self.inputTarget) { [self tryInputAction:@selector(paste:)]; return; }
@@ -883,10 +911,7 @@ static NSUInteger users;
     NSData *bytes = ichor::keyBytes(event, _port.state.application_cursor, (_modes >> 8) & 31);
     if (bytes) {
         [self followOutput];
-        if (bytes.length && self.sendInput) {
-            _echoUntil = CACurrentMediaTime() + 0.050;
-            self.sendInput(bytes);
-        }
+        [self sendKeyboardInput:bytes];
     } else {
         [(self.inputTarget ?: self) interpretKeyEvents:@[event]];
     }

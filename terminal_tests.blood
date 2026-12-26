@@ -156,3 +156,39 @@ test "short history recycles full live rows and reflows Unicode after wrapping" 
     assert t.history(2) == Option.Some("I")
     assert t.line(0) == Option.Some("J") && t.line(1) == Option.Some("K")
 }
+
+test "compact history covers medium and narrow rows and moves on height resize" {
+    let narrow = Terminal.new(40, 3, 20)
+    narrow.feed("\x1b[32mxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x1b[0m\r\n")
+    narrow.feed("ab中😀\r\nC\r\nD")
+    assert narrow.history_len() == 1
+    let compact = narrow.screen.lines[narrow.screen.index(0)]
+    assert compact.cells.len() == 30 && compact.cell(30).scalar == 32
+    assert compact.cell(0) == Cell { scalar: 'x', style: Style { fg: 0x01000002 } }
+    assert narrow.history(0) == Option.Some("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+    // A height-only resize drops one visible row and keeps every compact row.
+    narrow.resize(40, 2)
+    assert narrow.cursor_y() == 1 && narrow.history_len() == 2
+    assert narrow.screen.lines[narrow.screen.index(0)].cells.len() == 30
+    narrow.resize(40, 4)
+    assert narrow.history_len() == 2
+    assert narrow.history(0) == Option.Some("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+    assert narrow.screen.lines[narrow.screen.index(0)].cells.len() == 30
+    // Rows past three quarters retain full storage rather than shrink slightly.
+    let wide = Terminal.new(40, 4, 20)
+    wide.feed("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n")
+    assert wide.screen.lines[wide.screen.index(0)].cells.len() == 40
+    // A 120-column pane keeps 80-column CLI lines compact across a ring wrap.
+    let medium = Terminal.new(120, 2, 4)
+    medium.feed("\x1b[31mxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\x1b[0m\r\n")
+    medium.feed("a\r\nb\r\nc\r\nd\r\n")
+    assert medium.history_len() == 4
+    assert medium.history(0) == Option.Some("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+    assert medium.screen.lines[medium.screen.index(0)].cells.len() == 80
+    assert medium.history(3) == Option.Some("c") && medium.line(0) == Option.Some("d")
+    medium.feed("e\r\n")
+    assert medium.history(0) == Option.Some("a")
+    assert medium.history(3) == Option.Some("d")
+    assert medium.screen.lines[medium.screen.index(3)].cells.len() == 2
+    assert medium.line(0) == Option.Some("e")
+}

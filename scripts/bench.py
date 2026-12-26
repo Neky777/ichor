@@ -8,6 +8,11 @@ import statistics
 import subprocess
 import tempfile
 import time
+import unicodedata
+
+
+def cell_width(text):
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
 
 
 def workloads(n):
@@ -33,6 +38,41 @@ def workloads(n):
         screen[y] = "│ ✓" + text
         repaint.extend(f"\x1b[{y+1};1H\x1b[2K│ \x1b[32m✓\x1b[0m{text}".encode())
     yield "repaint", repaint, screen, 68, (n - 1) % 32, 0
+
+    # Synthetic agent transcript: spinner/status rewrites with explicit cursor
+    # addressing and cursor hide/show, coloured tool-result lines committed to
+    # scrollback with mixed Latin/Cyrillic/CJK text, and variable-length byte
+    # bursts. Dense multi-byte text and CSI sequences make the harness's 16 KiB
+    # chunks split tokens and escape sequences across chunk boundaries.
+    transcripts = [
+        "Read crates/engine/src/session.rs · строки 40–96 · 京都",
+        "Run cargo test --workspace · 42 passed · Проверка сборки",
+        "Edit docs/notes.md · добавлено 12 строк · 确认 правок",
+        "Build ichor-feed · release · 0 warnings · 京都 · 42 ms",
+        "Search \"benchmark\" · найдено 7 совпадений · 検索結果",
+        "Bash git status --short · рабочее дерево чисто · 完了",
+    ]
+    agent = bytearray()
+    committed_lines = []
+    for i in range(n):
+        row = min(len(committed_lines), 31)
+        spinner = "|/-\\"[i % 4]
+        agent.extend(f"\x1b[{row+1};1H\x1b[?25l\x1b[2K\x1b[36m{spinner}\x1b[0m"
+                     f" Агент · шаг {i:05d} · 京都 · \x1b[1m{i % 101:3d}%\x1b[0m"
+                     " · streaming".encode())
+        if i % 4 == 3:
+            body = transcripts[(i // 4) % len(transcripts)]
+            committed_lines.append(f"✓ {body} · {i:05d}")
+            agent.extend(f"\r\x1b[2K\x1b[?25h\x1b[32m✓\x1b[0m {body} · "
+                         f"\x1b[2m{i:05d}\x1b[0m\r\n".encode())
+    bottom = min(len(committed_lines), 31)
+    final = f"✓ Готово · {n:06d} шагов · 京都"
+    agent.extend(f"\x1b[{bottom+1};1H\x1b[?25h\x1b[2K\x1b[32m✓\x1b[0m"
+                 f" Готово · {n:06d} шагов · 京都".encode())
+    visible = committed_lines[len(committed_lines) - bottom:]
+    history = min(1200, max(0, len(committed_lines) - 31))
+    screen = visible + [final] + [""] * (31 - bottom)
+    yield "agent", agent, screen, cell_width(final), bottom, history
 
 
 def child_cpu():

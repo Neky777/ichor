@@ -4,9 +4,9 @@
 
 A person watches a build in a terminal. An agent wants the line that just changed. ICHOR gives both consumers a view of the same screen, even when no window is open.
 
-The **0.6 developer build** includes a headless core, a C library, an interactive Metal terminal and a reusable macOS view. [NEKYIA Alpha 25](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) uses ICHOR for local, worker and Linux-backed panes. New holders maintain the screen when detached. A pane can switch to SwiftTerm on the same live PTY.
+The **0.8 developer build** includes a headless core, a C library, an interactive Metal terminal and a reusable macOS view. [NEKYIA Alpha 35](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) uses ICHOR for local, worker and Linux-backed panes. New holders maintain the screen when detached. A pane can switch to SwiftTerm on the same live PTY.
 
-[0.6 memory, input and color](docs/alpha25.md) · [0.5 display, search and worker reads](docs/alpha21.md) · [Parser ownership](docs/ownership.md) · [0.4 interaction and measurements](docs/alpha17.md) · [Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [0.3 interaction and measurements](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 baseline](docs/performance.md) · [Changelog](CHANGELOG.md)
+[0.8 agent replay, echo and resizing](docs/alpha35.md) · [0.6 memory, input and color](docs/alpha25.md) · [0.5 display, search and worker reads](docs/alpha21.md) · [Parser ownership](docs/ownership.md) · [0.4 interaction and measurements](docs/alpha17.md) · [Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [0.3 interaction and measurements](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 baseline](docs/performance.md) · [Changelog](CHANGELOG.md)
 
 ## Try it
 

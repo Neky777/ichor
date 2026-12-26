@@ -236,7 +236,7 @@ priv fn Grid.archive(mut g: Grid, start: LineStart, rev: u64) {
     if g.lines.len() < g.rows + g.limit {
         let top = g.visible(0)
         let used = g.lines[top].written
-        let blank = if g.cols >= 64 && used <= g.cols / 2 {
+        let blank = if g.cols >= 32 && used * 4 <= g.cols * 3 {
             let cells = g.lines[top].archive_prefix(Vec.with_capacity<u32>(std.num.max(2, used)))
             Row { cells: move cells, blank_bg: g.cursor.pen.bg, blank_end: g.cols.to_u16(), changed: rev }
         } else { Row.blank(g.cols, g.blank_style(), rev) }
