@@ -12,6 +12,15 @@ int main() {
         assert([v feed:[@"é 京都 👩🏽‍💻" dataUsingEncoding:NSUTF8StringEncoding]]);
         [v selectAll:nil];
         assert(v.hasSelection && [v.selectedText hasPrefix:@"é 京都 👩🏽‍💻"]);
+        NSFont *font = [NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightRegular];
+        assert([v configureFont:font cellSize:CGSizeMake(8, 16)]);
+        assert(![v configureFont:font cellSize:CGSizeZero]);
+        assert([v.selectedText hasPrefix:@"é 京都 👩🏽‍💻"]);
+        NSView *target = [NSView new];
+        v.inputTarget = target;
+        assert(![v hitTest:NSMakePoint(4, 4)]);
+        v.inputTarget = nil;
+        assert([v hitTest:NSMakePoint(4, 4)] == v);
         [v followOutput];
         assert(!v.hasSelection);
         NSMutableData *input=[NSMutableData data];

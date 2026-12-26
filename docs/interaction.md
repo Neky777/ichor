@@ -1,6 +1,12 @@
 # ICHOR 0.3 · Terminal interaction
 
-The standalone shell and the [NEKYIA experiment](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) share `IchorView`. The shell owns its PTY. The NEKYIA view follows an existing output stream. SwiftTerm continues to handle keyboard input, terminal replies and PTY sizes in that experiment.
+The standalone shell and the [NEKYIA integration](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) share `IchorView`. The shell owns its PTY. The NEKYIA view follows an existing output stream. NEKYIA keeps SwiftTerm in charge of keyboard input, terminal replies and PTY sizes. Alpha 10 selects ICHOR for local interactive panes by default. The isolated lab remains available for comparison.
+
+## Embedding the view
+
+Use `configureFont:cellSize:` to match the host grid in points. The Metal atlas follows the backing scale. Any partial cell at the edge stays in the margin. The optional `projectColor` block maps SGR values to RGB for display only. Its third argument is true for backgrounds eligible for adjustment. Repeated runs share the projection. Equal foreground and background pairs stay hidden.
+
+Set `inputTarget` when another control owns input. The view then yields hit testing to that control. Forward local selection gestures to the view and wheel events when `hasScrollback` is true. Keep mouse reporting in the host. `firstFrame` fires once on the main thread after a successful Metal completion. It measures neither display scanout nor end-to-end keystroke latency.
 
 ## Standalone shell
 

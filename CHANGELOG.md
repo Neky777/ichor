@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased · macOS integration
+
+- Added host font metrics, color projection, pointer routing and first-frame confirmation for NEKYIA Alpha 10. The standalone shell retains its own input handling and palette.
+- Kept glyphs aligned to whole device pixels in embedded panes and stopped scheduling draws under hidden ancestors.
+
 ## 0.3.0-dev · 2026-12-27
 
 - Added a reusable AppKit and Metal view with scroll anchoring, selection, copy, bracketed paste, cursor modes and IME composition. The standalone terminal bounds PTY work per turn and caps pending input at 4 MiB.

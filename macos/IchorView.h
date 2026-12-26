@@ -11,6 +11,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable instancetype)initWithCoder:(NSCoder *)coder NS_UNAVAILABLE;
 // Hidden readers can consume bytes without allocating a Metal atlas.
 - (BOOL)prepareDisplay;
+// Optional host appearance. Transform receives the encoded SGR color, its
+// resolved RGB and whether the host may adjust the background.
+- (BOOL)configureFont:(NSFont *)font cellSize:(CGSize)size;
+@property (nonatomic, copy, nullable) uint32_t (^projectColor)(uint32_t, uint32_t, BOOL);
+@property (readonly) BOOL hasScrollback;
+@property (nonatomic, copy, nullable) void (^firstFrame)(void);
 - (BOOL)feed:(NSData *)data;
 - (BOOL)setColumns:(NSUInteger)columns rows:(NSUInteger)rows;
 - (void)followOutput;

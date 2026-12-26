@@ -9,6 +9,8 @@
 @property(readonly) id<MTLDevice> device;
 @property NSUInteger historyOffset;
 @property NSRange selection;
+@property (nonatomic, copy) uint32_t (^projectColor)(uint32_t, uint32_t, BOOL);
+- (void)configureFont:(NSFont *)font cellSize:(CGSize)size;
 @property(readonly) NSPoint cursor;
 @property(readonly) NSUInteger columns;
 @property(readonly) NSUInteger rows;

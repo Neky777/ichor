@@ -76,7 +76,8 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
     id<MTLCommandQueue> _queue;
     id<MTLRenderPipelineState> _pipeline;
     id<MTLTexture> _atlas;
-    NSFont *_fonts[4];
+    NSFont *_fonts[4], *_baseFont;
+    CGSize _cellSize;
     std::unordered_map<uint64_t, uint32_t> _slots;
     std::unordered_map<std::u32string, uint32_t> _clusters;
     std::vector<uint8_t> _mask, _dirty;
@@ -118,13 +119,25 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
     _clusters.clear();
 }
 
+- (void)configureFont:(NSFont *)font cellSize:(CGSize)size {
+    if ([_baseFont isEqual:font] && CGSizeEqualToSize(_cellSize, size)) return;
+    _baseFont = font;
+    _cellSize = size;
+    [self setBackingScale:_scale];
+}
+
 - (void)setBackingScale:(CGFloat)scale {
     _scale = scale;
-    _tileWidth = lround(9 * scale);
-    _tileHeight = lround(19 * scale);
+    _tileWidth = MAX(1L, lround((_cellSize.width ?: 9) * scale));
+    _tileHeight = MAX(1L, lround((_cellSize.height ?: 19) * scale));
     _mask.resize(_tileWidth * 2 * _tileHeight);
     for (unsigned i = 0; i < 4; ++i) {
         NSFont *font = [NSFont monospacedSystemFontOfSize:14 * scale weight:(i & 1) ? NSFontWeightBold : NSFontWeightRegular];
+        if (_baseFont) {
+            NSFontManager *manager = NSFontManager.sharedFontManager;
+            font = [manager convertFont:_baseFont toSize:_baseFont.pointSize * scale];
+            if (i & 1) font = [manager convertFont:font toHaveTrait:NSBoldFontMask];
+        }
         _fonts[i] = (i & 2) ? [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSItalicFontMask] : font;
     }
     [self resetAtlas];
@@ -239,6 +252,10 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
         [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:count - first];
         first = count;
     };
+    // Resolve each run once. Keep host callbacks out of the per-glyph path.
+    auto project = _projectColor;
+    uint32_t lastFG = UINT32_MAX, lastBG = UINT32_MAX, fg = 0, bg = 0;
+    bool allowBackground = false;
     for (uint32_t y = 0; y < _rows; ++y) {
         for (uint32_t x = 0; x < _columns; ++x) {
             size_t index = y * _columns + x;
@@ -250,8 +267,20 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
             if (!selected && c.scalar == 32 && !c.mark && !c.bg && !(c.flags & 0xac) && !cursor) continue;
             if (_slots.size() + _clusters.size() == 4095) { flush(); [self resetAtlas]; }
             uint32_t glyph = [self glyph:c width:width row:_view.history_rows - (uint32_t)_historyOffset + y x:x];
-            tiles[count++] = Tile{x | (y << 16), width, glyph, color(c.fg, 0xededee),
-                                  color(c.bg, 0), c.flags | (cursor && !selected ? 256u : 0u) | (selected ? 512u : 0u)};
+            if (lastFG != c.fg) {
+                lastFG = c.fg;
+                fg = color(c.fg, 0xededee);
+                if (project) fg = project(c.fg, fg, NO);
+            }
+            // Never reveal text hidden by equal foreground and background.
+            const bool adjust = !(c.flags & 32) && c.fg != c.bg;
+            if (lastBG != c.bg || allowBackground != adjust) {
+                lastBG = c.bg;
+                allowBackground = adjust;
+                bg = color(c.bg, 0);
+                if (project) bg = project(c.bg, bg, adjust);
+            }
+            tiles[count++] = Tile{x | (y << 16), width, glyph, fg, bg, c.flags | (cursor && !selected ? 256u : 0u) | (selected ? 512u : 0u)};
         }
     }
     flush();

@@ -13,6 +13,8 @@ static NSUInteger users;
 @implementation IchorView {
     MTKView *_canvas;
     MetalGrid *_grid;
+    NSFont *_baseFont;
+    CGSize _cellSize;
     ichor::Viewport _port;
     BOOL _registered, _drawPending;
     unsigned _inFlight;
@@ -41,11 +43,28 @@ static NSUInteger users;
     return self;
 }
 
+@synthesize projectColor = _projectColor;
+- (void)setProjectColor:(uint32_t (^)(uint32_t, uint32_t, BOOL))project {
+    _projectColor = [project copy];
+    _grid.projectColor = _projectColor;
+    [self invalidateFrame];
+}
+- (BOOL)configureFont:(NSFont *)font cellSize:(CGSize)size {
+    if (!font || !(size.width >= 1 && size.width <= 32 && size.height >= 1 && size.height <= 64)) return NO;
+    if ([_baseFont isEqual:font] && CGSizeEqualToSize(_cellSize, size)) return YES;
+    _baseFont = font;
+    _cellSize = size;
+    [_grid configureFont:font cellSize:size];
+    return [self setColumns:_port.cols rows:_port.rows];
+}
+
 - (BOOL)prepareDisplay {
     if (_canvas) return YES;
     CGFloat scale = self.window.backingScaleFactor ?: NSScreen.mainScreen.backingScaleFactor ?: 1;
     _grid = [[MetalGrid alloc] initWithTerminal:_port.handle scale:scale];
     if (!_grid) return NO;
+    if (_baseFont) [_grid configureFont:_baseFont cellSize:_cellSize];
+    _grid.projectColor = _projectColor;
     _canvas = [[MTKView alloc] initWithFrame:self.bounds device:_grid.device];
     _canvas.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
     _canvas.autoResizeDrawable = NO;
@@ -66,17 +85,33 @@ static NSUInteger users;
 
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return !self.inputTarget; }
-- (NSView *)hitTest:(NSPoint)point { return [super hitTest:point] ? self : nil; }
+// The embedding control routes clicks, links, wheel events and drops.
+- (NSView *)hitTest:(NSPoint)point { return !self.inputTarget && [super hitTest:point] ? self : nil; }
+- (BOOL)hasScrollback { return !_port.state.alternate && _port.state.history_rows != 0; }
+- (void)viewDidUnhide { [super viewDidUnhide]; [self invalidateFrame]; }
 - (void)resetCursorRects { [self addCursorRect:self.bounds cursor:NSCursor.IBeamCursor]; }
 - (NSUInteger)historyOffset { return _port.offset; }
-- (void)layout { [super layout]; _canvas.frame = self.bounds; [self invalidateFrame]; }
+- (void)layout {
+    [super layout];
+    if (!_canvas) return;
+    // Keep partial cells in the host margin instead of stretching every
+    // glyph to fill it. Hit testing uses the very same viewport.
+    NSRect frame = self.bounds;
+    if (_baseFont && self.window) {
+        CGFloat scale = self.window.backingScaleFactor;
+        frame.size.width = MIN(frame.size.width, _canvas.drawableSize.width / scale);
+        frame.size.height = MIN(frame.size.height, _canvas.drawableSize.height / scale);
+    }
+    _canvas.frame = frame;
+    [self invalidateFrame];
+}
 - (void)viewDidChangeBackingProperties {
     [super viewDidChangeBackingProperties];
     if (_grid && _port.cols && ![self setColumns:_port.cols rows:_port.rows]) [self failed];
 }
 - (void)failed { if (self.renderFailed) self.renderFailed(); }
 - (void)invalidateFrame {
-    if (!_canvas || !_port.rows || self.isHidden) return;
+    if (!_canvas || !_port.rows || self.isHiddenOrHasHiddenAncestor) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _rail.hidden = !_port.offset;
@@ -92,13 +127,17 @@ static NSUInteger users;
 - (BOOL)setColumns:(NSUInteger)cols rows:(NSUInteger)rows {
     if (!cols || !rows || cols > 1024 || rows > 512) return NO;
     CGFloat scale = self.window.backingScaleFactor ?: NSScreen.mainScreen.backingScaleFactor ?: 1;
-    CGSize size = CGSizeMake(cols * lround(9 * scale), rows * lround(19 * scale));
+    CGSize size = CGSizeMake(cols * lround((_cellSize.width ?: 9) * scale),
+                             rows * lround((_cellSize.height ?: 19) * scale));
     if (size.width > 16384 || size.height > 16384) return NO;
     if (_grid) {
         if (![_grid resizeWidth:size.width height:size.height scale:scale]) return NO;
     } else if (!ichor_resize(_port.handle, (uint32_t)cols, (uint32_t)rows)) { return NO; }
     if (!_port.sync((uint32_t)cols, (uint32_t)rows)) return NO;
-    if (!CGSizeEqualToSize(_canvas.drawableSize, size)) _canvas.drawableSize = size;
+    if (_canvas && !CGSizeEqualToSize(_canvas.drawableSize, size)) {
+        _canvas.drawableSize = size;
+        self.needsLayout = YES;
+    }
     [self invalidateFrame];
     return YES;
 }
@@ -122,6 +161,11 @@ static NSUInteger users;
             if (!view) return;
             --view->_inFlight;
             if (!ok) { [view failed]; return; }
+            if (view.firstFrame) {
+                void (^ready)(void) = view.firstFrame;
+                view.firstFrame = nil;
+                ready();
+            }
             if (view->_drawPending) { view->_drawPending = NO; [view invalidateFrame]; }
         });
     }] != nil;
@@ -136,8 +180,8 @@ static NSUInteger users;
 
 - (NSPoint)cellUnder:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    return NSMakePoint(std::clamp(floor(p.x * _port.cols / MAX(1, self.bounds.size.width)), 0., _port.cols - 1.),
-                       std::clamp(floor(p.y * _port.rows / MAX(1, self.bounds.size.height)), 0., _port.rows - 1.));
+    return NSMakePoint(std::clamp(floor(p.x * _port.cols / MAX(1, _canvas.frame.size.width)), 0., _port.cols - 1.),
+                       std::clamp(floor(p.y * _port.rows / MAX(1, _canvas.frame.size.height)), 0., _port.rows - 1.));
 }
 - (void)mouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self.inputTarget ?: self];

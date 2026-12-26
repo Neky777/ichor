@@ -4,7 +4,7 @@
 
 A person watches a build in a terminal. An agent wants the line that just changed. ICHOR gives both consumers a view of the same screen, even when no window is open.
 
-The **0.3 developer build** includes a headless core, a C library, an interactive Metal terminal and a reusable macOS view. An opt-in [NEKYIA lab](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) switches between SwiftTerm and ICHOR on one live PTY. The installed alpha keeps its usual engine.
+The **0.3 developer build** includes a headless core, a C library, an interactive Metal terminal and a reusable macOS view. [NEKYIA Alpha 10](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) uses ICHOR to display local interactive sessions by default. Switch to SwiftTerm on the same live PTY. The host still handles keyboard input, terminal replies and session recovery.
 
 [Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [0.3 interaction and measurements](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 baseline](docs/performance.md) · [Changelog](CHANGELOG.md)
 
