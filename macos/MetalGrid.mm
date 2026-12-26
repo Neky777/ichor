@@ -48,7 +48,10 @@ fragment float4 ink(Varying in [[stage_in]], texture2d<float, access::read> atla
     if ((f & 8) && pixel.y >= size.y - thickness * 2 && pixel.y < size.y - thickness) a = 1;
     if ((f & 128) && pixel.y >= size.y / 2 && pixel.y < size.y / 2 + thickness) a = 1;
     if (f & 64) a = 0;
-    if (f & 512) { fg = float3(1.0); bg = float3(0.22,0.27,0.35); }
+    if (f & 512) { fg = float3(1.0); bg = float3(0.27); }
+    if ((f & 1024) && (pixel.x < thickness || pixel.y < thickness ||
+                        pixel.x + thickness >= size.x || pixel.y + thickness >= size.y))
+        return float4(0.60,0.60,0.60,1.0);
     if (f & 256) { fg = float3(0.0); bg = float3(0.94); }
     return float4(mix(bg, fg, a), 1);
 }
@@ -189,7 +192,11 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
         CGContextRef ctx = CGBitmapContextCreate(_mask.data(), pitch, _tileHeight, 8, pitch, gray, kCGImageAlphaNone);
         CGColorSpaceRelease(gray);
         if (!ctx) { CFRelease(line); return 0; }
-        CGContextSetShouldSmoothFonts(ctx, false);
+        CGContextSetShouldAntialias(ctx, true);
+        CGContextSetAllowsFontSmoothing(ctx, true);
+        CGContextSetShouldSmoothFonts(ctx, true);
+        CGContextSetShouldSubpixelPositionFonts(ctx, true);
+        CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
         CGFloat baseline = round((_tileHeight - font.ascender - font.descender) / 2);
         CGFloat advance = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
         CGFloat left = round((_tileWidth * width - advance) / 2);
@@ -280,7 +287,7 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
                 bg = color(c.bg, 0);
                 if (project) bg = project(c.bg, bg, adjust);
             }
-            tiles[count++] = Tile{x | (y << 16), width, glyph, fg, bg, c.flags | (cursor && !selected ? 256u : 0u) | (selected ? 512u : 0u)};
+            tiles[count++] = Tile{x | (y << 16), width, glyph, fg, bg, c.flags | (cursor && !selected ? (_inactiveCursor ? 1024u : 256u) : 0u) | (selected ? 512u : 0u)};
         }
     }
     flush();

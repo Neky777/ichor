@@ -150,6 +150,7 @@ static NSUInteger users;
     if (_inFlight >= 2) { _drawPending = YES; return; }
     id<CAMetalDrawable> drawable = view.currentDrawable;
     if (!drawable) return;
+    _grid.inactiveCursor = !self.window.isKeyWindow || self.window.firstResponder != (self.inputTarget ?: self);
     _grid.historyOffset = _port.offset;
     auto span = _port.visible();
     _grid.selection = NSMakeRange(span.first, span.second - span.first);
@@ -186,6 +187,7 @@ static NSUInteger users;
 - (void)mouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self.inputTarget ?: self];
     NSPoint p = [self cellUnder:event];
+    _remainder = 0;
     _port.begin(p.x, p.y, (unsigned)event.clickCount, event.modifierFlags & NSEventModifierFlagShift);
     [self invalidateFrame];
 }
@@ -200,6 +202,7 @@ static NSUInteger users;
     if (fabs(event.scrollingDeltaX) > fabs(event.scrollingDeltaY)) { [super scrollWheel:event]; return; }
     if (!_port.state.history_rows && self.inputTarget) { [self.inputTarget scrollWheel:event]; return; }
     CGFloat height = self.bounds.size.height / _port.rows;
+    if (event.phase == NSEventPhaseBegan || _remainder * event.scrollingDeltaY < 0) _remainder = 0;
     _remainder += event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1.0 / MAX(1, height) : 3.);
     int n = int(_remainder);
     _remainder -= n;
