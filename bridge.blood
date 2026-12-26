@@ -85,17 +85,69 @@ pub fn snapshot(handle: u64, since: u64, mut view: IchorView, mut cells: [IchorC
             dirty[y] = 1
             for x in 0..t.cols() {
                 let .Some(c) = t.cell(x, y) else { continue }
-                cells[y * t.cols() + x] = IchorCell {
-                    scalar: c.scalar
-                    mark: c.mark
-                    fg: c.style.fg
-                    bg: c.style.bg
-                    flags: c.style.flags
-                }
+                cells[y * t.cols() + x] = native_cell(c)
             }
         }
         rev = t.revision()
     }
     std.hot.box_put(handle, move t)
     rev
+}
+
+priv fn native_cell(c: Cell) -> IchorCell {
+    IchorCell { scalar: c.scalar, mark: c.mark, fg: c.style.fg, bg: c.style.bg, flags: c.style.flags }
+}
+
+// Independent of IchorView to preserve the 0.2 snapshot layout.
+@repr(C) @derive(Copy)
+pub struct IchorStatus {
+    archived: u64
+    generation: u64
+    history_rows: u32
+    bracketed_paste: u32
+    application_cursor: u32
+    alternate: u32
+}
+
+@export("ichor_status")
+pub fn terminal_status(handle: u64, mut status: IchorStatus) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    status = IchorStatus {
+        archived: t.screen.archived
+        generation: t.screen_generation
+        history_rows: t.history_len().to_u32()
+        bracketed_paste: if t.bracketed { 1 } else { 0 }
+        application_cursor: if t.application_cursor { 1 } else { 0 }
+        alternate: if t.alternate() { 1 } else { 0 }
+    }
+    let rev = t.revision()
+    std.hot.box_put(handle, move t)
+    rev
+}
+
+// Physical row zero is the oldest retained line. The visible screen follows
+// the history. Use on the owning thread before the next feed or resize.
+@export("ichor_read_row")
+pub fn read_row(handle: u64, ordinal: u32, mut cells: [IchorCell]) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let rev: u64 = 0
+    if ordinal.to_u64() < t.screen.lines.len() && cells.len() >= t.cols() {
+        let i = t.screen.index(ordinal.to_u64())
+        for x in 0..t.cols() { cells[x] = native_cell(t.screen.lines[i].cell(x)) }
+        rev = t.revision()
+    }
+    std.hot.box_put(handle, move t)
+    rev
+}
+
+@export("ichor_cluster")
+pub fn read_cluster(handle: u64, ordinal: u32, column: u32, mut scalars: [u32]) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let count: u64 = 0
+    if ordinal.to_u64() < t.screen.lines.len() && column.to_u64() < t.cols() {
+        let i = t.screen.index(ordinal.to_u64())
+        count = t.screen.lines[i].cluster(column.to_u64(), mut scalars)
+    }
+    std.hot.box_put(handle, move t)
+    count
 }

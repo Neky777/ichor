@@ -8,7 +8,11 @@ fn Row.write_text(row: Row, mut out: std.bytes.Bytes) {
     for i in 0..end {
         let c = row.cell(i)
         if c.scalar != 0 { push_scalar(mut out, c.scalar) }
-        if c.mark != 0 { push_scalar(mut out, c.mark) }
+        if c.mark != 0 {
+            let scalars: [u32; 16] = [0; 16]
+            let n = row.cluster(i, mut scalars)
+            for j in 1..n { push_scalar(mut out, scalars[j]) }
+        }
     }
 }
 

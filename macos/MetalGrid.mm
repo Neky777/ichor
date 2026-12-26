@@ -1,5 +1,6 @@
 #import "MetalGrid.h"
 #import <CoreText/CoreText.h>
+#include "Viewport.hpp"
 #include <algorithm>
 #include <unordered_map>
 #include <vector>
@@ -47,6 +48,7 @@ fragment float4 ink(Varying in [[stage_in]], texture2d<float, access::read> atla
     if ((f & 8) && pixel.y >= size.y - thickness * 2 && pixel.y < size.y - thickness) a = 1;
     if ((f & 128) && pixel.y >= size.y / 2 && pixel.y < size.y / 2 + thickness) a = 1;
     if (f & 64) a = 0;
+    if (f & 512) { fg = float3(1.0); bg = float3(0.22,0.27,0.35); }
     if (f & 256) { fg = float3(0.0); bg = float3(0.94); }
     return float4(mix(bg, fg, a), 1);
 }
@@ -76,6 +78,7 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
     id<MTLTexture> _atlas;
     NSFont *_fonts[4];
     std::unordered_map<uint64_t, uint32_t> _slots;
+    std::unordered_map<std::u32string, uint32_t> _clusters;
     std::vector<uint8_t> _mask, _dirty;
     std::vector<ichor_IchorCell> _cells;
     ichor_IchorView _view;
@@ -112,6 +115,7 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
     // The command buffer retains old pages until their last draw completes.
     _atlas = [_device newTextureWithDescriptor:desc];
     _slots.clear();
+    _clusters.clear();
 }
 
 - (void)setBackingScale:(CGFloat)scale {
@@ -141,16 +145,25 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
 
 // Rasterize only on cache misses. CoreText handles font fallback and combines
 // the base with its mark. One slot has room for a double-width glyph.
-- (uint32_t)glyph:(ichor_IchorCell)c width:(uint32_t)width {
+- (uint32_t)glyph:(ichor_IchorCell)c width:(uint32_t)width row:(uint32_t)row x:(uint32_t)x {
     if ((c.scalar == 32 && !c.mark) || !c.scalar) return 0;
     unsigned face = (c.flags & 1) | ((c.flags & 4) >> 1);
-    uint64_t key = c.scalar | (uint64_t(c.mark) << 21) | (uint64_t(face) << 42) | (uint64_t(width) << 44);
-    auto found = _slots.find(key);
-    if (found != _slots.end()) return found->second;
-    uint32_t slot = (uint32_t)_slots.size() + 1;
+    uint64_t key = c.scalar | (uint64_t(face) << 42) | (uint64_t(width) << 44);
+    std::u32string composed;
+    uint32_t scalars[16];
+    unsigned n = ichor::cluster(_handle, row, x, c, scalars);
+    if (n > 1) {
+        for (unsigned j = 0; j < n; ++j) composed.push_back(scalars[j]);
+        composed.push_back(face | (width << 2));
+        auto existing = _clusters.find(composed);
+        if (existing != _clusters.end()) return existing->second;
+    } else {
+        auto found = _slots.find(key);
+        if (found != _slots.end()) return found->second;
+    }
+    uint32_t slot = (uint32_t)(_slots.size() + _clusters.size()) + 1;
     @autoreleasepool {
-        uint32_t scalars[] = {c.scalar, c.mark};
-        NSString *text = [[NSString alloc] initWithBytes:scalars length:c.mark ? 8 : 4 encoding:NSUTF32LittleEndianStringEncoding];
+        NSString *text = [[NSString alloc] initWithBytes:scalars length:n * sizeof(uint32_t) encoding:NSUTF32LittleEndianStringEncoding];
         if (!text) return 0;
         NSFont *font = _fonts[face];
         NSAttributedString *attr = [[NSAttributedString alloc] initWithString:text attributes:@{
@@ -174,15 +187,31 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
         [_atlas replaceRegion:MTLRegionMake2D(slot % 64 * pitch, slot / 64 * _tileHeight, pitch, _tileHeight)
                   mipmapLevel:0 withBytes:_mask.data() bytesPerRow:pitch];
     }
-    _slots.emplace(key, slot);
+    if (n > 1) _clusters.emplace(std::move(composed), slot);
+    else _slots.emplace(key, slot);
     return slot;
 }
 
-- (id<MTLCommandBuffer>)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable {
+- (NSPoint)cursor { return NSMakePoint(_view.cursor_x, _view.cursor_y); }
+
+- (id<MTLCommandBuffer>)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
+                        completion:(void (^)(BOOL ok))completion {
     if (!target || !_atlas || !_columns) return nil;
-    _revision = ichor_snapshot(_handle, _revision, &_view, _cells.data(), _cells.size(),
-                               _dirty.data(), _dirty.size());
-    if (!_revision || _view.cols != _columns || _view.rows != _rows) return nil;
+    if (_historyOffset) {
+        ichor_IchorStatus status;
+        if (!ichor_status(_handle, &status) || _historyOffset > status.history_rows) return nil;
+        _revision = 0; // returning to live must replace every historical cell
+        _view.history_rows = status.history_rows;
+        _view.cursor_visible = 0;
+        for (unsigned y = 0; y < _rows; ++y) {
+            if (!ichor_read_row(_handle, status.history_rows - (uint32_t)_historyOffset + y,
+                                _cells.data() + y * _columns, _columns)) return nil;
+        }
+    } else {
+        _revision = ichor_snapshot(_handle, _revision, &_view, _cells.data(), _cells.size(),
+                                   _dirty.data(), _dirty.size());
+        if (!_revision || _view.cols != _columns || _view.rows != _rows) return nil;
+    }
     id<MTLCommandBuffer> cb = [_queue commandBuffer];
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = target;
@@ -217,11 +246,12 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
             if (!c.scalar) continue;
             uint32_t width = x+1 < _columns && !_cells[index + 1].scalar ? 2 : 1;
             bool cursor = _view.cursor_visible && y == _view.cursor_y && x <= _view.cursor_x && _view.cursor_x < x + width;
-            if (c.scalar == 32 && !c.mark && !c.bg && !(c.flags & 0xac) && !cursor) continue;
-            if (_slots.size() == 4095) { flush(); [self resetAtlas]; }
-            uint32_t glyph = [self glyph:c width:width];
+            bool selected = _selection.length && index < NSMaxRange(_selection) && index + width > _selection.location;
+            if (!selected && c.scalar == 32 && !c.mark && !c.bg && !(c.flags & 0xac) && !cursor) continue;
+            if (_slots.size() + _clusters.size() == 4095) { flush(); [self resetAtlas]; }
+            uint32_t glyph = [self glyph:c width:width row:_view.history_rows - (uint32_t)_historyOffset + y x:x];
             tiles[count++] = Tile{x | (y << 16), width, glyph, color(c.fg, 0xededee),
-                                  color(c.bg, 0), c.flags | (cursor ? 256u : 0u)};
+                                  color(c.bg, 0), c.flags | (cursor && !selected ? 256u : 0u) | (selected ? 512u : 0u)};
         }
     }
     flush();
@@ -231,6 +261,7 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
     [cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
         if (completed.error) NSLog(@"Metal: %@", completed.error);
         dispatch_semaphore_signal(available);
+        if (completion) completion(completed.status == MTLCommandBufferStatusCompleted);
     }];
     [cb commit];
     return cb;

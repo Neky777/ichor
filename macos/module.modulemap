@@ -1,0 +1,4 @@
+module IchorMetal {
+    header "IchorView.h"
+    export *
+}

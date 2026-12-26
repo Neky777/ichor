@@ -11,6 +11,9 @@ pub struct Terminal {
     priv primary: Option<Grid> = .None
     priv modes: Modes = Modes {}
     priv show_cursor: bool = true
+    priv bracketed: bool = false
+    priv application_cursor: bool = false
+    priv screen_generation: u64 = 1
     priv history_limit: u64
     priv rev: u64 = 1
 }
@@ -62,6 +65,7 @@ priv fn Terminal.reset(mut t: Terminal) {
     t = Terminal.new(cols, rows, limit)
     t.rev = rev
     t.screen.scrolled = rev
+    t.screen_generation = rev
 }
 
 priv fn Terminal.switch_screen(mut t: Terminal, enter: bool) {
@@ -76,6 +80,7 @@ priv fn Terminal.switch_screen(mut t: Terminal, enter: bool) {
         if move old is .Some(grid) { t.screen = move grid }
     }
     t.screen.scrolled = t.rev
+    t.screen_generation = t.rev
 }
 
 priv fn Terminal.control(mut t: Terminal, b: u8) {
@@ -120,7 +125,9 @@ priv fn Terminal.csi(mut t: Terminal, b: u8) {
                         t.screen.cursor.pending = false
                     }
                     25 => t.show_cursor = enabled,
-                    1049 => t.switch_screen(enabled),
+                    1 => t.application_cursor = enabled,
+                    47 | 1047 | 1049 => t.switch_screen(enabled),
+                    2004 => t.bracketed = enabled,
                     _ => {}
                 }
             } else if t.parser.prefix == 0 && p == 4 { t.modes.insert = enabled }

@@ -14,7 +14,7 @@ static id<MTLTexture> texture(MetalGrid *grid, NSUInteger cols, NSUInteger rows)
 }
 
 static bool draw(MetalGrid *grid, id<MTLTexture> image) {
-    id<MTLCommandBuffer> command = [grid render:image drawable:nil];
+    id<MTLCommandBuffer> command = [grid render:image drawable:nil completion:nil];
     [command waitUntilCompleted];
     return command.status == MTLCommandBufferStatusCompleted;
 }

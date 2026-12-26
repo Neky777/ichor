@@ -1,6 +1,6 @@
 # ICHOR session protocol · v1
 
-ICHOR reads terminal **output**. Feeding a command-shaped string paints characters into memory. This program never forwards the string to a shell. A future session owner controls the PTY separately.
+ICHOR reads terminal **output**. Feeding a command-shaped string paints characters into memory. This program never forwards the string to a shell. The embedding application controls the PTY separately.
 
 ## Replay modes
 
@@ -26,7 +26,8 @@ Send one UTF-8 JSON object followed by LF per request on stdin. Read one respons
 | `{"op":"resize","cols":80,"rows":24}` | Current revision after changing the size |
 | `{"op":"line","y":0}` | Revision and plain text of one visible row |
 | `{"op":"history","y":0}` | Revision and plain text of the oldest retained row |
-| `{"op":"cell","x":4,"y":0}` | Revision, scalar, mark, foreground, background and style bits |
+| `{"op":"cell","x":4,"y":0}` | Revision, scalar, first extra scalar, foreground, background and style bits |
+| `{"op":"cluster","x":4,"y":0}` | Revision and full stored text of the visible cell, up to 16 Unicode scalars |
 
 Rows and columns start at zero. An omitted coordinate defaults to zero. Use raw replay for arbitrary byte streams. The request loop accepts valid UTF-8 text after JSON decoding.
 
@@ -43,7 +44,7 @@ A history index can change on scroll. Check the revision when reading multiple l
 
 ## Cell representation
 
-`scalar` is a Unicode scalar, with 0 reserved for the continuation of a wide glyph. A missing combining mark has value 0. The high byte of each color is 0 for default, 1 for the low-byte palette index and 2 for RGB packed into the remaining 24 bits.
+`scalar` is a Unicode scalar, with 0 reserved for the continuation of a wide glyph. The `mark` field is the first additional scalar, or 0 if none. Use `cluster` to retain all marks, modifiers and joiners. A wide continuation returns `""` and an empty column returns `" "`. For example, feeding `👩🏽‍💻A` to a fresh grid of at least three columns makes the cluster at column 0 the whole emoji, column 1 the continuation and column 2 the letter A. The high byte of each color is 0 for default, 1 for the low-byte palette index and 2 for RGB packed into the remaining 24 bits.
 
 | Flag | Meaning |
 | --- | --- |

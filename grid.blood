@@ -1,7 +1,7 @@
 namespace ichor
 
-// A continuation cell has scalar 0. The first prototype stores one combining
-// mark per base cell. Width is structural, independent of the renderer's font.
+// A continuation cell has scalar 0. The first extra scalar is exposed as
+// mark for compatibility. Row.cluster returns all scalars in logical order.
 @derive(Copy, Eq)
 pub struct Cell {
     scalar: u32 = 32
@@ -14,6 +14,7 @@ struct Row {
     // suffix, so scrolling or clearing a line can reuse its storage in O(1).
     cells: Vec<u32>
     paints: Vec<Paint> = Vec.new<Paint>()
+    tails: Vec<u32> = Vec.new<u32>()
     written: u64 = 0
     blank_bg: u32 = 0
     changed: u64
@@ -49,6 +50,7 @@ fn Row.erase(mut row: Row, start: u64, end: u64, style: Style, revision: u64) {
         row.written = start
         row.blank_bg = style.bg
         if start == 0 {
+            if row.tails.len() > 0 { row.tails = Vec.new<u32>() }
             if row.paints.len() > 16 { row.paints = Vec.new<Paint>() }
             else { row.paints.clear() }
         }
@@ -101,6 +103,11 @@ struct Grid {
     top: u64 = 0
     bottom: u64
     scrolled: u64 = 1
+    // Tracks the absolute position of the live viewport even as history wraps.
+    archived: u64 = 0
+    // No BMP glyph can complete a ZWJ cluster until the grid sees a joiner.
+    // This avoids a lookbehind on ordinary box-drawing and progress symbols.
+    has_joiner: bool = false
 }
 
 fn Grid.new(cols: u64, rows: u64, limit: u64) -> Grid {
@@ -138,6 +145,7 @@ fn Grid.copy_row(mut g: Grid, from: u64, to: u64, rev: u64) {
     let n = g.lines[source].written
     for i in 0..n { g.lines[dest].cells[i] = g.lines[source].cells[i] }
     g.lines[dest].paints = g.lines[source].paints.clone()
+    g.lines[dest].tails = g.lines[source].tails.clone()
     g.lines[dest].written = n
     g.lines[dest].blank_bg = g.lines[source].blank_bg
     g.lines[dest].changed = rev
@@ -149,6 +157,7 @@ priv enum Scroll { Archive, Up, Down }
 priv fn Grid.scroll(mut g: Grid, start: u64, end: u64, amount: u64, direction: Scroll, rev: u64) {
     let count = std.num.min(amount, end + 1 - start)
     if direction == .Archive && start == 0 && end + 1 == g.rows {
+        g.archived += count
         for _ in 0..count {
             if g.lines.len() < g.rows + g.limit {
                 let blank = Row.blank(g.cols, g.blank_style(), rev)
@@ -189,19 +198,9 @@ fn Grid.reverse_index(mut g: Grid, rev: u64) {
 // Wrapping is delayed until the next printable scalar. A combining mark
 // immediately after the right margin still belongs on the previous line.
 fn Grid.put(mut g: Grid, scalar: u32, width: u64, modes: Modes, rev: u64) {
-    if width == 0 {
-        if !g.cursor.pending && g.cursor.x == 0 { return }
-        let slot = g.visible(g.cursor.y)
-        let x = g.cursor.x
-        if !g.cursor.pending { x -= 1 }
-        g.lines[slot].extend(x + 1)
-        if x > 0 && (g.lines[slot].cells[x] & SCALAR_MASK) == 0 { x -= 1 }
-        let c = g.lines[slot].cell(x)
-        c.mark = scalar
-        g.lines[slot].store(x, c)
-        g.lines[slot].changed = rev
-        return
-    }
+    if scalar == 0x200d { g.has_joiner = true }
+    if (width == 0 || emoji_candidate(scalar))
+        && g.join_cluster(scalar, width, modes, rev) { return }
     if modes.wrap && (g.cursor.pending || (width == 2 && g.cols > 1 && g.cursor.x + 1 == g.cols)) {
         g.cursor.x = 0
         g.linefeed(rev)
@@ -224,7 +223,8 @@ fn Grid.put(mut g: Grid, scalar: u32, width: u64, modes: Modes, rev: u64) {
     g.lines[slot].written = std.num.max(g.lines[slot].written, x + len)
     g.lines[slot].changed = rev
     g.cursor.x = std.num.min(x + len, g.cols - 1)
-    g.cursor.pending = modes.wrap && x + len == g.cols
+    // Retain the anchor for marks at the margin even with wrapping off.
+    g.cursor.pending = x + len == g.cols
 }
 
 // Discard old scrollback without clearing the current screen.
@@ -401,6 +401,11 @@ fn Grid.put_run(mut g: Grid, bytes: [u8], rev: u64) -> u64 {
     if bytes[0] > 126 {
         first = run_glyph(bytes, 0)
         if first.width == 0 || first.width > g.cols { return 0 }
+        // Zero-width joiners stop write_run. A following BMP pictograph
+        // can therefore join only at the beginning of a fresh run.
+        if g.has_joiner && pictograph(first.scalar) && g.join_cluster(first.scalar, first.width, Modes {}, rev) {
+            return if bytes[0] < 0xe0 { 2 } else { 3 }
+        }
         if !g.cursor.pending && g.cursor.x + first.width > g.cols { return 0 }
     }
     if g.cursor.pending {

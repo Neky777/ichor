@@ -4,9 +4,9 @@
 
 A person watches a build in a terminal. An agent wants the line that just changed. ICHOR gives both consumers a view of the same screen, even when no window is open.
 
-The 0.2 developer build includes a headless core, a C library, a replay tool and a standalone Metal preview for macOS. NEKYIA still uses its current terminal stack. The preview starts a separate local session.
+The **0.3 developer build** includes a headless core, a C library, an interactive Metal terminal and a reusable macOS view. An opt-in [NEKYIA lab](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) switches between SwiftTerm and ICHOR on one live PTY. The installed alpha keeps its usual engine.
 
-[Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [Terminal Lab](docs/lab.md) · [0.1 baseline](docs/performance.md) · [Changelog](CHANGELOG.md)
+[Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [0.3 interaction and measurements](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 baseline](docs/performance.md) · [Changelog](CHANGELOG.md)
 
 ## Try it
 
@@ -48,23 +48,23 @@ The last frame contains just one replacement row.
 
 ## Run the graphical preview
 
-On Apple Silicon with the macOS command line tools, run the following from the repository root.
+On Apple silicon with macOS 26+ and the command line tools, run the following from the repository root.
 
 ```sh
 make metal
 build/ichor-metal --shell
 ```
 
-This opens a new interactive `$SHELL` on its own PTY. Type `exit` to close it. Basic typing, arrows, colors and window resizing work. Use a disposable session while testing. Closing the window closes the PTY.
+This opens a new interactive `$SHELL` on its own PTY. Type `exit` to close it. Drag to select, double-click a path or triple-click a row. Scroll back while a build runs and press ⌘↓ to return to live output. Use ⌘C and ⌘V for copy and paste. Closing the window closes this PTY. See [controls and limits](docs/interaction.md).
 
-`make lab` renders the recorded [benchmark results](docs/lab.md) through the terminal and Metal to `build/lab.png`. Use `build/ichor-metal --png frame.png < replay.ansi` for your own 120 × 32 frame.
+`make lab` renders the archived [0.2 benchmark results](docs/lab.md) through the terminal and Metal to `build/lab.png`. Use `build/ichor-metal --png frame.png < replay.ansi` for your own 120 × 32 frame.
 
 [![The ICHOR Metal renderer displaying the recorded M1 Pro measurements](docs/lab.png)](docs/lab.md)
 
 ## What works
 
 - A streaming UTF-8 decoder and VT parser with bounded parameters. Partial sequences survive fragmented reads. Received control strings are discarded.
-- A primary grid and an independent alternate screen for mode 1049. The grid supports cursor positioning, delayed wrap, scroll margins, insertion, deletion, erasure and a bounded history ring.
+- A primary grid and an independent alternate screen for modes 47, 1047 and 1049. The grid supports cursor positioning, delayed wrap, scroll margins, insertion, deletion, erasure and a bounded history ring.
 - Default, standard, bright, indexed and RGB colors. Cells retain style information separately from the text snapshot.
 - Text, JSON snapshots, newline-delimited updates and a local request loop. Two readers can keep independent revisions.
 - Physical row resize with cursor retention. Width changes clip or pad rows. History and the alternate buffer have separate lifetimes.
@@ -79,7 +79,7 @@ make bench
 
 The tests and benchmark use Python 3.9+ with the standard library. The PTY test starts a disposable local shell with a fixed command. The benchmark checks the final frame after replaying five synthetic streams, including multilingual output and terminal UI redraws.
 
-For embedding, `make library` builds `build/libichor.a` and `build/ichor.h`. See the [native example](tests/native.c) and [buffer contract](docs/lab.md#embedding). Run `make native-test` to check the C boundary. Use `make load` for the PTY harness and `make metal-check` on macOS for offscreen rendering. The [adapter setup](docs/lab.md#reproduction) covers `make compare-engines`.
+For embedding, `make library` builds `build/libichor.a` and `build/ichor.h`. See the [native example](tests/native.c) and [buffer contract](docs/lab.md#embedding). Run `make native-test` to check the C boundary. Use `make native-test` to check native clients, `make load` for the PTY harness and `make metal-check` on macOS for offscreen rendering. The [adapter setup](docs/lab.md#reproduction) covers `make compare-engines`.
 
 Run `make compare` for a side-by-side comparison with vt100 0.18.1. This optional target uses Rust and Cargo for the reference adapter. It times both the in-memory core and a complete process replay. See [the original baseline](docs/performance.md).
 
@@ -88,7 +88,7 @@ Run `make compare` for a side-by-side comparison with vt100 0.18.1. This optiona
 | [parser.blood](parser.blood) | Streaming byte state machine |
 | [packed.blood](packed.blood) | Compact cells and row-local styles |
 | [grid.blood](grid.blood) · [resize.blood](resize.blood) | Cells, row editing, scrolling and physical resizing |
-| [style.blood](style.blood) · [width.blood](width.blood) | SGR attributes, scalar widths and UTF-8 output |
+| [style.blood](style.blood) · [width.blood](width.blood) · [unicode.blood](unicode.blood) | SGR attributes, character widths and composed cells |
 | [terminal.blood](terminal.blood) | Public terminal state and input |
 | [output.blood](output.blood) · [session.blood](session.blood) | Screen snapshots, changes and local queries |
 | [bridge.blood](bridge.blood) | C handles and incremental native snapshots |
@@ -99,6 +99,6 @@ Run `make compare` for a side-by-side comparison with vt100 0.18.1. This optiona
 
 Tested on Apple Silicon macOS. The core cross-compiles to static libraries for Linux x86-64 and arm64. Native Linux linking, runtime checks and a graphical front end are pending.
 
-This is a VT subset. Full grapheme clusters, arbitrary combining sequences, logical-line reflow, advanced keyboard and mouse protocols, terminal replies, image protocols and shell integration remain open. The preview lacks selection, clipboard commands, IME composition and scrollback navigation. Character width is heuristic. A cell retains one combining mark. The engine does not launch agents or interpret the meaning of their output.
+ICHOR supports a VT subset. Width and cluster formation use heuristics with a 16-scalar limit per cell. The Metal atlas draws emoji in monochrome. Copy and resize work on physical rows. Logical reflow, complete Unicode segmentation, advanced keyboard and mouse protocols, terminal replies, image protocols and shell integration remain open. The core treats output as data.
 
 The repository is private. No public license has been issued.

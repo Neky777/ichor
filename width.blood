@@ -12,7 +12,8 @@ namespace ichor
 ///   unassigned scalars, private use, and invalid scalar values.
 ///
 /// Limits: this is a compact hand-written heuristic, not a full UAX #11
-/// table and not grapheme-aware. Scalars are classified independently, so
+/// table. Grid.join_cluster handles common sequences after decoding.
+/// Scalars are classified independently here, so
 /// ZWJ sequences, variation-selector sequences, flags (regional indicators
 /// are narrow), keycaps, and emoji modifiers are not measured as clusters;
 /// emoji modifiers inside the pictograph block count as 2. Emoji blocks

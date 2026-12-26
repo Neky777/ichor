@@ -51,19 +51,32 @@ build/load: build/libichor.a benchmarks/load.c
 load: build/load
 	@for n in 1 50 100; do build/load $$n || exit 1; done
 
-METAL_SRC := macos/MetalGrid.mm macos/Capture.mm macos/main.mm
+METAL_SRC := macos/Capture.mm macos/main.mm
+METAL_FLAGS := -mmacosx-version-min=26.0 -std=c++17 -O3 -Wall -Wextra -fobjc-arc -Ibuild
+METAL_LINK := -framework Cocoa -framework CoreText -framework Metal -framework MetalKit -framework QuartzCore
+.PHONY: metal-library
+metal-library: build/libIchorMetal.a
+build/libIchorMetal.a: build/libichor.a macos/MetalGrid.mm macos/MetalGrid.h macos/IchorView.mm macos/IchorView.h macos/Viewport.hpp macos/module.modulemap
+	$(CXX) $(METAL_FLAGS) -c macos/MetalGrid.mm -o build/MetalGrid.o
+	$(CXX) $(METAL_FLAGS) -c macos/IchorView.mm -o build/IchorView.o
+	libtool -static -o $@ build/MetalGrid.o build/IchorView.o
+	mkdir -p build/IchorMetal
+	cp macos/IchorView.h macos/module.modulemap build/IchorMetal/
 metal: build/ichor-metal
-build/ichor-metal: build/libichor.a $(METAL_SRC) macos/MetalGrid.h
-	$(CXX) -std=c++17 -O3 -Wall -Wextra -fobjc-arc -Ibuild $(METAL_SRC) build/libichor.a \
-		-framework Cocoa -framework CoreText -framework Metal -framework MetalKit -framework QuartzCore -o $@
+build/ichor-metal: build/libIchorMetal.a macos/InputQueue.hpp $(METAL_SRC)
+	$(CXX) $(METAL_FLAGS) $(METAL_SRC) build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o $@
 
-metal-check: build/ichor-metal
+metal-check: build/ichor-metal tests/input.mm
 	build/ichor-metal --check
+	$(CXX) $(METAL_FLAGS) -Imacos tests/input.mm build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o build/input-test
+	build/input-test
 
 .PHONY: native-test
-native-test: build/libichor.a tests/native.c
+native-test: build/libichor.a tests/native.c tests/viewport.cpp macos/Viewport.hpp macos/InputQueue.hpp
 	$(CC) -O2 -Wall -Wextra -Ibuild tests/native.c build/libichor.a -o build/native-test
 	build/native-test
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Ibuild -Imacos tests/viewport.cpp build/libichor.a -o build/viewport-test
+	build/viewport-test
 
 # These adapters are optional. See docs/lab.md for isolated setup.
 GHOSTTY ?= .work/ghostty/ichor-ghostty

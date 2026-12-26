@@ -33,6 +33,11 @@ def exercise(p):
     request({"op": "resize", "cols": 18, "rows": 2})
     assert request({"op": "line", "y": 1})["text"] == "Привет!"
     assert request({"op": "frame", "since": update["revision"]})["base"] == 0
+    request({"op": "feed", "text": "\r👩🏽‍💻ạ́"})
+    assert request({"op": "cluster", "y": 1})["text"] == "👩🏽‍💻"
+    assert request({"op": "cluster", "x": 1, "y": 1})["text"] == ""
+    assert request({"op": "cluster", "x": 2, "y": 1})["text"] == "ạ́"
+    assert request({"op": "cluster", "x": 18}) == {"error": "outside_buffer"}
 
 
 def main():

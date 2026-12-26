@@ -1,5 +1,7 @@
 # Terminal Lab · ICHOR 0.2.0-dev
 
+These historical results use the [0.2 sources](https://github.com/Neky777/ichor/tree/20aaf7c70e30c69574c030a339f212689b07286f). See [0.3](interaction.md) for the updated PTY harness and CLI replay.
+
 On this M1 Pro, the process holding 100 prefilled PTYs used **90.6 MiB** of peak resident memory, down from **493.3 MiB**. In five synthetic feeds, ICHOR processed the same input **1.26–2.06×** as fast as the next fastest adapter, libghostty-vt. The comparison covers a small common subset of terminal behavior. It cannot establish which complete application feels fastest.
 
 ![Measured results displayed in ICHOR's own Metal renderer](lab.png)

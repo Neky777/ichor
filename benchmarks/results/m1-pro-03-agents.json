@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "ok": true,
+  "system": "Darwin arm64",
+  "phases": [
+    "startup 120x32",
+    "resize 112x30",
+    "resize 120x32",
+    "type without submit"
+  ],
+  "agents": {
+    "codex": {
+      "ok": true,
+      "flags": [],
+      "network": "denied",
+      "bytes_by_phase": [
+        1378,
+        1163,
+        1119,
+        30
+      ],
+      "probe_visible": false,
+      "feed_ns": 31958,
+      "nonempty_rows": 9,
+      "fixed_frame_matches": {
+        "fragmented": true,
+        "session": true,
+        "feed": true,
+        "vt100": true
+      },
+      "resize_delta_matches": 4,
+      "redraw": true,
+      "final": {
+        "cols": 120,
+        "rows": 32,
+        "cursor_x": 1,
+        "cursor_y": 27,
+        "cursor_visible": false,
+        "alternate": true,
+        "history_rows": 0
+      }
+    },
+    "opencode": {
+      "ok": true,
+      "flags": [
+        "--standalone"
+      ],
+      "network": "loopback-only",
+      "bytes_by_phase": [
+        12867,
+        7810,
+        8368,
+        119
+      ],
+      "probe_visible": true,
+      "feed_ns": 89250,
+      "nonempty_rows": 11,
+      "fixed_frame_matches": {
+        "fragmented": true,
+        "session": true,
+        "feed": true,
+        "vt100": true
+      },
+      "resize_delta_matches": 4,
+      "redraw": true,
+      "final": {
+        "cols": 120,
+        "rows": 32,
+        "cursor_x": 37,
+        "cursor_y": 17,
+        "cursor_visible": true,
+        "alternate": true,
+        "history_rows": 0
+      }
+    },
+    "claude": {
+      "ok": true,
+      "flags": [
+        "--bare"
+      ],
+      "network": "denied",
+      "bytes_by_phase": [
+        3142,
+        2803,
+        3061,
+        0
+      ],
+      "probe_visible": false,
+      "feed_ns": 66459,
+      "nonempty_rows": 27,
+      "fixed_frame_matches": {
+        "fragmented": true,
+        "session": true,
+        "feed": true,
+        "vt100": true
+      },
+      "resize_delta_matches": 4,
+      "redraw": true,
+      "final": {
+        "cols": 120,
+        "rows": 32,
+        "cursor_x": 1,
+        "cursor_y": 16,
+        "cursor_visible": false,
+        "alternate": false,
+        "history_rows": 6
+      }
+    }
+  }
+}

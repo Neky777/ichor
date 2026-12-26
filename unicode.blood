@@ -1,0 +1,76 @@
+namespace ichor
+
+priv fn regional(cp: u32) -> bool { cp >= 0x1f1e6 && cp <= 0x1f1ff }
+
+priv fn tone(cp: u32) -> bool { cp >= 0x1f3fb && cp <= 0x1f3ff }
+
+fn emoji_candidate(cp: u32) -> bool { regional(cp) || tone(cp) || pictograph(cp) }
+
+priv fn key_base(cp: u32) -> bool {
+    cp == 35 || cp == 42 || (cp >= 48 && cp <= 57)
+}
+
+// Compact emoji heuristic, shared by ZWJ joins and presentation changes.
+// Exclude ordinary text, regional indicators and modifiers as join targets.
+fn pictograph(cp: u32) -> bool {
+    if cp >= 0x1f000 { return cp <= 0x1faff && !regional(cp) && !tone(cp) }
+    return cp == 0xa9 || cp == 0xae || cp == 0x203c || cp == 0x2049
+        || cp == 0x2122 || cp == 0x2139 || (cp >= 0x2194 && cp <= 0x2199)
+        || cp == 0x21a9 || cp == 0x21aa || (cp >= 0x2300 && cp <= 0x23ff)
+        || cp == 0x24c2 || (cp >= 0x25aa && cp <= 0x27bf)
+        || cp == 0x2934 || cp == 0x2935 || (cp >= 0x2b00 && cp <= 0x2bff)
+        || cp == 0x3030 || cp == 0x303d || cp == 0x3297 || cp == 0x3299
+}
+
+// Resolve against the grid, so a feed boundary never finalizes a cluster.
+// A positive-width scalar can join only as a flag pair, tone or ZWJ target.
+fn Grid.join_cluster(mut g: Grid, cp: u32, width: u64, modes: Modes, rev: u64) -> bool {
+    if !g.cursor.pending && g.cursor.x == 0 { return width == 0 }
+    let slot = g.visible(g.cursor.y)
+    let x = g.cursor.x
+    if !g.cursor.pending { x -= 1 }
+    let wide = x > 0 && g.lines[slot].cell(x).scalar == 0
+    if wide { x -= 1 }
+    let c = g.lines[slot].cell(x)
+    if width != 0 {
+        if regional(cp) {
+            if !regional(c.scalar) || c.mark != 0 { return false }
+        } else if !pictograph(c.scalar) || (!tone(cp) && c.mark == 0) {
+            return false
+        }
+    }
+    let scalars: [u32; 16] = [0; 16]
+    let n = g.lines[slot].cluster(x, mut scalars)
+    if n == 0 { return width == 0 }
+    if width != 0 && !regional(cp) && !tone(cp) && scalars[n - 1] != 0x200d { return false }
+    if n == 16 { return width == 0 || tone(cp) }
+    scalars[n] = cp
+    let promote = width != 0 || (cp == 0xfe0f && (pictograph(c.scalar) || key_base(c.scalar)))
+        || (cp == 0x20e3 && key_base(c.scalar))
+    if !wide && promote && g.cols > 1 {
+        let blank = g.blank_style()
+        if x + 1 == g.cols && modes.wrap {
+            // The narrow base was already emitted. Move it before scrolling
+            // so the archived row never retains a duplicate.
+            g.lines[slot].erase(x, g.cols, Style { bg: c.style.bg }, rev)
+            g.cursor.x = 0
+            g.linefeed(rev)
+            slot = g.visible(g.cursor.y)
+            x = 0
+            if modes.insert { g.lines[slot].edit(0, 2, true, blank, rev) }
+            g.lines[slot].split(2)
+        } else if x + 1 < g.cols {
+            if modes.insert { g.lines[slot].edit(x + 1, 1, true, blank, rev) }
+            g.lines[slot].split(x + 2)
+        }
+        if x + 1 < g.cols {
+            g.lines[slot].store(x + 1, Cell { scalar: 0, style: c.style })
+            g.cursor.x = std.num.min(x + 2, g.cols - 1)
+            g.cursor.pending = x + 2 == g.cols
+        }
+    }
+    g.lines[slot].extend(x)
+    g.lines[slot].store_cluster(x, c.style, scalars[..(n + 1)])
+    g.lines[slot].changed = rev
+    true
+}

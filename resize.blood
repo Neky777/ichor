@@ -23,7 +23,15 @@ fn Grid.resized(g: Grid, width: u64, height: u64, limit: u64, rev: u64) -> Grid 
             let old = g.index(start + i)
             let n = std.num.min(g.cols, width)
             if n < g.cols && g.lines[old].cell(n).scalar == 0 { n -= 1 }
-            for j in 0..n { row.store(j, g.lines[old].cell(j)) }
+            for j in 0..n {
+                let c = g.lines[old].cell(j)
+                if c.mark == 0 { row.store(j, c) }
+                else {
+                    let scalars: [u32; 16] = [0; 16]
+                    let len = g.lines[old].cluster(j, mut scalars)
+                    row.store_cluster(j, c.style, scalars[..len])
+                }
+            }
         }
         lines.push(move row)
     }
@@ -34,6 +42,7 @@ fn Grid.resized(g: Grid, width: u64, height: u64, limit: u64, rev: u64) -> Grid 
         lines: move lines
         cursor: resized_cursor(g.cursor, dropped, width, height)
         saved: resized_cursor(g.saved, dropped, width, height)
+        has_joiner: g.has_joiner
         bottom: height - 1
         scrolled: rev
     }

@@ -50,6 +50,17 @@ priv fn response(mut t: Terminal, request: Request) -> str {
         }
         return "{\"error\":\"outside_buffer\"}"
     }
+    if request.op == "cluster" {
+        if request.x >= t.cols() || request.y >= t.rows() {
+            return "{\"error\":\"outside_buffer\"}"
+        }
+        let scalars: [u32; 16] = [0; 16]
+        let i = t.screen.visible(request.y)
+        let n = t.screen.lines[i].cluster(request.x, mut scalars)
+        let encoded = std.bytes.Bytes.with_capacity(4 * n)
+        for j in 0..n { push_scalar(mut encoded, scalars[j]) }
+        return std.json.encode(TextResult { revision, text: std.text.from_utf8_lossy(encoded) })
+    }
     if request.op == "cell" {
         if t.cell(request.x, request.y) is .Some(c) {
             return std.json.encode(CellResult {

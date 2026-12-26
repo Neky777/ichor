@@ -8,6 +8,8 @@ priv const INDEXED: u32 = 256
 @derive(Copy, Eq)
 struct Paint {
     style: Style
+    // One extra scalar fits inline. Longer suffixes encode length in the
+    // upper bits and a row-local offset in the lower 21 bits.
     mark: u32
 }
 
@@ -21,7 +23,21 @@ fn Row.cell(row: Row, at: u64) -> Cell {
         return Cell { scalar, style: Style { fg: 0x01000000u32 | (tag - 1) } }
     }
     let p = row.paints[(tag - INDEXED - 1).to_u64()]
-    Cell { scalar, mark: p.mark, style: p.style }
+    let mark = if p.mark <= SCALAR_MASK { p.mark } else { row.tails[(p.mark & SCALAR_MASK).to_u64()] }
+    Cell { scalar, mark, style: p.style }
+}
+
+// Called only for a cell with a nonzero mark (always a row-local paint).
+priv fn Row.mark_code(row: Row, x: u64) -> u32 {
+    row.paints[((row.cells[x] >> 21) - INDEXED - 1).to_u64()].mark
+}
+
+// At most 15 scalars per paint. Reclaim obsolete suffixes along with
+// their tags, even under repeated overwrites of one column.
+priv fn Row.save_tail(mut row: Row, tail: [u32]) -> u32 {
+    let code = (tail.len().to_u32() << 21) | row.tails.len().to_u32()
+    for cp in tail { row.tails.push(cp) }
+    code
 }
 
 // A long-running redraw can replace a single cell with arbitrarily many
@@ -31,11 +47,18 @@ fn Row.cell(row: Row, at: u64) -> Cell {
 priv fn Row.repack(mut row: Row) {
     let old = move row.paints
     row.paints = Vec.new<Paint>()
+    let tails = move row.tails
+    row.tails = Vec.new<u32>()
     for i in 0..row.written {
         let word = row.cells[i]
         let tag = word >> 21
         if tag <= INDEXED { continue }
         let p = old[(tag - INDEXED - 1).to_u64()]
+        if p.mark > SCALAR_MASK {
+            let start = (p.mark & SCALAR_MASK).to_u64()
+            let count = (p.mark >> 21).to_u64()
+            p.mark = row.save_tail(tails.view_of()[start..(start + count)])
+        }
         let n = row.paints.len()
         if n == 0 || row.paints[n - 1] != p { row.paints.push(p) }
         row.cells[i] = (word & SCALAR_MASK) | ((INDEXED + row.paints.len().to_u32()) << 21)
@@ -52,7 +75,7 @@ fn Row.paint(mut row: Row, style: Style, mark: u32) -> u32 {
     let p = Paint { style, mark }
     let n = row.paints.len()
     if n > 0 && row.paints[n - 1] == p { return (INDEXED + n.to_u32()) << 21 }
-    if n >= row.cells.len() + row.cells.len() / 2 + 8 { row.repack() }
+    row.reserve_paint()
     row.paints.push(p)
     (INDEXED + row.paints.len().to_u32()) << 21
 }
@@ -61,4 +84,42 @@ fn Row.store(mut row: Row, x: u64, c: Cell) {
     let tag = row.paint(c.style, c.mark)
     row.cells[x] = c.scalar | tag
     row.written = std.num.max(row.written, x + 1)
+}
+
+priv fn Row.reserve_paint(mut row: Row) {
+    let cols = row.cells.len()
+    if row.paints.len() >= cols + cols / 2 + 8 { row.repack() }
+}
+
+// Allocate the suffix after any repack so its offset stays valid.
+fn Row.store_cluster(mut row: Row, x: u64, style: Style, scalars: [u32]) {
+    if scalars.len() < 2 || scalars.len() > 16 { return }
+    if scalars.len() == 2 {
+        row.store(x, Cell { scalar: scalars[0], mark: scalars[1], style })
+        return
+    }
+    row.reserve_paint()
+    let mark = row.save_tail(scalars[1..])
+    row.paints.push(Paint { style, mark })
+    row.cells[x] = scalars[0] | ((INDEXED + row.paints.len().to_u32()) << 21)
+    row.written = std.num.max(row.written, x + 1)
+}
+
+/// Return the full cluster or zero for a continuation or short buffer.
+/// A blank column is a single space. Never partially fill the caller's buffer.
+fn Row.cluster(row: Row, x: u64, mut out: [u32]) -> u64 {
+    let c = row.cell(x)
+    if c.scalar == 0 || out.len() == 0 { return 0 }
+    if c.mark == 0 {
+        out[0] = c.scalar
+        return 1
+    }
+    let code = row.mark_code(x)
+    let n = if code <= SCALAR_MASK { 2u64 } else { 1 + (code >> 21).to_u64() }
+    if n > out.len() { return 0 }
+    out[0] = c.scalar
+    out[1] = c.mark
+    let offset = (code & SCALAR_MASK).to_u64()
+    for i in 2..n { out[i] = row.tails[offset + i - 1] }
+    n
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0-dev · 2026-12-27
+
+- Added a reusable AppKit and Metal view with scroll anchoring, selection, copy, bracketed paste, cursor modes and IME composition. The standalone terminal bounds PTY work per turn and caps pending input at 4 MiB.
+- Preserved common emoji sequences and multiple combining marks through history, resize, copy and replay. Added a `cluster` query and native status, row and cluster accessors alongside the existing snapshots.
+- Added an opt-in NEKYIA mirror and an isolated renderer-switching lab in the companion repository. SwiftTerm still owns input there.
+- Published [isolated agent CLI replays, PTY latency and feed timings](docs/interaction.md), including outliers and the scope of each comparison.
+
 ## 0.2.0-dev · 2026-12-27
 
 - Packed common cells into four bytes with bounded per-row storage for extra colors, styles and combining marks. Accelerated ASCII, multilingual output and control sequences.
