@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0-dev · NEKYIA Alpha 22–25
+
+- Release Metal resources for panes hidden or covered for two seconds while preserving the parser and search. Recreate the display from the current grid when it becomes visible.
+- Compact short rows in scrollback and transfer their full storage to the next writable row. See [memory measurements and limits](docs/alpha25.md).
+- Draw supported emoji in color and extend variation-selector handling, combining marks and disambiguated function and keypad keys.
+- Add synthetic agent CLI fixtures, a local CLI and Vim smoke script, and Metal checks for color, release and recovery. The C ABI and the explicit OSC 133 event window remain compatible.
+
 ## 0.5.0-dev · NEKYIA Alpha 18–21
 
 - Pace active panes on the current display, coalesce bursts into a two-drawable queue and retry transient drawable misses. Keep the direct typing path when idle. Complete the first frame even when the host window starts covered.

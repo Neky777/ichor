@@ -9,7 +9,9 @@ NS_ASSUME_NONNULL_BEGIN
                                 history:(NSUInteger)history NS_DESIGNATED_INITIALIZER;
 - (instancetype)initWithFrame:(NSRect)frame NS_UNAVAILABLE;
 - (nullable instancetype)initWithCoder:(NSCoder *)coder NS_UNAVAILABLE;
-// Hidden readers can consume bytes without allocating a Metal atlas.
+// Opt into drawing. After the initial frame, covered, hidden or detached
+// panes release Metal resources after a short grace and resume automatically.
+// Feeding bytes, reading history and searching do not require a drawable.
 - (BOOL)prepareDisplay;
 // Optional host appearance. Transform receives the encoded SGR color, its
 // resolved RGB and whether the host may adjust the background.

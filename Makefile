@@ -74,7 +74,7 @@ metal: build/ichor-metal
 build/ichor-metal: build/libIchorMetal.a macos/InputQueue.hpp $(METAL_SRC)
 	$(CXX) $(METAL_FLAGS) $(METAL_SRC) build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o $@
 
-metal-check: build/ichor-metal tests/input.mm tests/key_encoding.mm tests/find.mm tests/find_panel.mm
+metal-check: build/ichor-metal tests/input.mm tests/key_encoding.mm tests/find.mm tests/find_panel.mm tests/color.mm tests/dormancy.mm
 	$(CXX) $(METAL_FLAGS) -Imacos tests/find.mm build/libichor.a -framework Foundation -o build/find-test
 	build/find-test
 	$(CXX) $(METAL_FLAGS) -Imacos tests/find_panel.mm $(METAL_LINK) -o build/find-panel-test
@@ -84,11 +84,17 @@ metal-check: build/ichor-metal tests/input.mm tests/key_encoding.mm tests/find.m
 	build/ichor-metal --check
 	$(CXX) $(METAL_FLAGS) -Imacos tests/input.mm build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o build/input-test
 	build/input-test
+	$(CXX) $(METAL_FLAGS) -Imacos tests/dormancy.mm build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o build/dormancy-test
+	build/dormancy-test
+	$(CXX) $(METAL_FLAGS) -Imacos tests/color.mm build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o build/color-test
+	build/color-test
 
 .PHONY: native-test
-native-test: build/libichor.a tests/native.c tests/viewport.cpp macos/Viewport.hpp macos/InputQueue.hpp
+native-test: build/libichor.a tests/native.c tests/agent_cli.c tests/viewport.cpp macos/Viewport.hpp macos/InputQueue.hpp
 	$(CC) -O2 -Wall -Wextra -Ibuild tests/native.c build/libichor.a -o build/native-test
 	build/native-test
+	$(CC) -O2 -Wall -Wextra -Ibuild tests/agent_cli.c build/libichor.a -o build/agent_cli-test
+	build/agent_cli-test
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -Ibuild -Imacos tests/viewport.cpp build/libichor.a -o build/viewport-test
 	build/viewport-test
 

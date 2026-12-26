@@ -134,6 +134,46 @@ test "variations joiners formats and hangul jamo are zero width" {
     assert cell_width(0x115F) == 2
 }
 
+test "added script marks stay zero width beside halfwidth kana" {
+    assert cell_width(0x06DD) == 0
+    assert cell_width(0x0898) == 0
+    assert cell_width(0x089F) == 0
+    assert cell_width(0x08CA) == 0
+    assert cell_width(0x08D2) == 0
+    assert cell_width(0x08E2) == 0
+    assert cell_width(0x08FF) == 0
+    assert cell_width(0x102D) == 0
+    assert cell_width(0x103A) == 0
+    assert cell_width(0x103E) == 0
+    assert cell_width(0x1059) == 0
+    assert cell_width(0x1074) == 0
+    assert cell_width(0x1082) == 0
+    assert cell_width(0x108D) == 0
+    assert cell_width(0x109D) == 0
+    assert cell_width(0x1031) == 1
+    assert cell_width(0x135D) == 0
+    assert cell_width(0x135F) == 0
+    assert cell_width(0x17B4) == 0
+    assert cell_width(0x17B5) == 0
+    assert cell_width(0x17B7) == 0
+    assert cell_width(0x17BD) == 0
+    assert cell_width(0x17C6) == 0
+    assert cell_width(0x17C9) == 0
+    assert cell_width(0x17D3) == 0
+    assert cell_width(0x17DD) == 0
+    assert cell_width(0x17B6) == 1
+    assert cell_width(0xA8E0) == 0
+    assert cell_width(0xA8F1) == 0
+    assert cell_width(0xA8FF) == 0
+    assert cell_width(0xA8F2) == 1
+    assert cell_width(0x16FE4) == 0
+    assert cell_width(0xFF61) == 1
+    assert cell_width(0xFF76) == 1
+    assert cell_width(0xFF9F) == 1
+    assert cell_width(0xFFC2) == 1
+    assert cell_width(0xFFDC) == 1
+}
+
 test "east asian wide is two cells" {
     assert cell_width(0x1100) == 2
     assert cell_width(0x2E80) == 2

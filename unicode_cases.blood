@@ -48,3 +48,45 @@ test "width one keeps newly covered combining clusters narrow on reflow" {
     assert t.line(0) == Option.Some("e\u{0D81}") && t.cursor_x() == 1
     assert t.cell(1, 0) == Option.Some(Cell {})
 }
+
+test "VS15 narrows emoji cells and survives reflow" {
+    let t = Terminal.new(6, 1, 0)
+    t.feed("\u{231A}\u{FE0E}x")
+    assert t.line(0) == Option.Some("\u{231A}\u{FE0E}x") && t.cursor_x() == 2
+    assert t.cell(0, 0) == Option.Some(Cell { scalar: 0x231A, mark: 0xFE0E })
+    assert t.cell(1, 0) == Option.Some(Cell { scalar: 120 })
+
+    let promoted = Terminal.new(6, 1, 0)
+    promoted.feed("\u{2764}\u{FE0F}\u{FE0E}x")
+    assert promoted.line(0) == Option.Some("\u{2764}\u{FE0F}\u{FE0E}x") && promoted.cursor_x() == 2
+    assert promoted.cell(1, 0) == Option.Some(Cell { scalar: 120 })
+    let buf: [u32; 16] = [0; 16]
+    assert promoted.screen.lines[0].cluster(0, mut buf) == 3 && buf[2] == 0xFE0E
+
+    let wide = Terminal.new(6, 1, 0)
+    wide.feed("\u{2329}\u{FE0E}x")
+    assert wide.line(0) == Option.Some("\u{2329}\u{FE0E}x") && wide.cursor_x() == 3
+    assert wide.cell(1, 0) == Option.Some(Cell { scalar: 0 })
+
+    let reflow = Terminal.new(1, 2, 0)
+    reflow.feed("\u{231A}\u{FE0E}")
+    reflow.resize(4, 2)
+    assert reflow.line(0) == Option.Some("\u{231A}\u{FE0E}") && reflow.cursor_x() == 1
+    assert reflow.cell(1, 0) == Option.Some(Cell {})
+}
+
+test "non-Latin agent output clusters marks and jamo in place" {
+    let text = "\u{0645}\u{06DD}\u{08CA}\u{0898}\u{0631} \u{0915}\u{094D}\u{0937}\u{093F} \u{1000}\u{102D}\u{103A} \u{1780}\u{17B7}\u{17C6} \u{12A0}\u{135D} \u{1100}\u{1161}\u{11A8} \u{4E2D}\u{3042}\u{FF76}"
+    let t = Terminal.new(24, 1, 0)
+    t.feed(text)
+    assert t.line(0) == Option.Some(text) && t.cursor_x() == 21
+    let buf: [u32; 16] = [0; 16]
+    assert t.screen.lines[0].cluster(0, mut buf) == 4
+    assert buf[1] == 0x06DD && buf[2] == 0x08CA && buf[3] == 0x0898
+    assert t.screen.lines[0].cluster(13, mut buf) == 3
+    assert buf[0] == 0x1100 && buf[1] == 0x1161 && buf[2] == 0x11A8
+    assert t.cell(14, 0) == Option.Some(Cell { scalar: 0 })
+    assert t.cell(16, 0) == Option.Some(Cell { scalar: 0x4E2D })
+    assert t.cell(18, 0) == Option.Some(Cell { scalar: 0x3042 })
+    assert t.cell(20, 0) == Option.Some(Cell { scalar: 0xFF76 })
+}

@@ -1,0 +1,131 @@
+// Link like tests/input.mm. No PTY or ordered window. Only the visibility
+// signal is simulated; draws and completions use the real Metal device.
+#import "IchorView.h"
+#import <MetalKit/MetalKit.h>
+#import <QuartzCore/QuartzCore.h>
+#include <cassert>
+#include <mach/mach.h>
+
+@interface OffscreenWindow : NSWindow
+@property(nonatomic) BOOL exposed;
+@end
+@implementation OffscreenWindow
+- (NSWindowOcclusionState)occlusionState {
+    return _exposed ? NSWindowOcclusionStateVisible : (NSWindowOcclusionState)0;
+}
+- (void)setExposed:(BOOL)value {
+    _exposed = value;
+    [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:self];
+}
+@end
+
+// Exercise the same search without ordering the floating find panel.
+@interface IchorView (Probe)
+- (void)searchFor:(NSString *)query exact:(BOOL)exact;
+- (void)stepFind:(int)delta;
+@end
+
+static void drain(double seconds) {
+    @autoreleasepool {
+        [CATransaction flush];
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+    }
+}
+
+static double footprint() {
+    task_vm_info_data_t info = {};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    assert(task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS);
+    return info.phys_footprint / 1048576.;
+}
+
+int main() {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        OffscreenWindow *window = [[OffscreenWindow alloc] initWithContentRect:NSMakeRect(0,0,1080,684)
+            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        NSView *host = [[NSView alloc] initWithFrame:window.contentView.bounds];
+        [window.contentView addSubview:host];
+        IchorView *view = [[IchorView alloc] initWithColumns:120 rows:36 history:200];
+        [host addSubview:view];
+        __block int ready = 0, colors = 0;
+        view.firstFrame = ^{ ++ready; };
+        view.renderFailed = ^{ assert(false && "Metal failed"); };
+        view.projectColor = ^uint32_t(uint32_t, uint32_t rgb, BOOL) { ++colors; return rgb; };
+        auto feed = ^(NSString *s) { assert([view feed:[s dataUsingEncoding:NSUTF8StringEncoding]]); };
+        __weak MTKView *canvas;
+        __weak id grid;
+        id<MTLDevice> device;
+        @autoreleasepool {
+            view.hidden = YES;
+            assert([view prepareDisplay]);
+            view.hidden = NO;
+            feed(@"needle\r\n");
+            for (int i = 0; i < 60; ++i) feed(@"row\r\n");
+            feed(@"draft");
+            drain(0.5);
+            assert(ready == 1 && colors && view.hasScrollback);
+            canvas = [view valueForKey:@"canvas"];
+            grid = [view valueForKey:@"grid"];
+            device = canvas.device;
+            assert(grid && device && !window.visible);
+        }
+        const int before = colors;
+        feed(@"\033[?20");
+        const auto hot = device.currentAllocatedSize;
+        const double ram = footprint();
+        drain(2.1);
+        drain(0.1);
+        const auto cold = device.currentAllocatedSize;
+        fprintf(stderr, "Covered pane: Metal %.2f -> %.2f MiB, process footprint %.2f -> %.2f MiB\n",
+               hot / 1048576., cold / 1048576., ram, footprint());
+        assert(!canvas && !grid && cold < hot);
+        feed(@"04h-restored");
+        assert(view.bracketedPaste && [view.liveRows.lastObject hasPrefix:@"draft-restored"]);
+        [view selectAll:nil];
+        NSString *selection = view.selectedText;
+        assert([selection hasPrefix:@"needle"]);
+        [view searchFor:@"needle" exact:YES];
+        drain(0.15);
+        const auto offset = view.historyOffset;
+        assert(offset && colors == before && ![view valueForKey:@"canvas"]);
+        assert([view prepareDisplay] && ![view valueForKey:@"grid"]);
+        window.exposed = YES;
+        drain(0.4);
+        assert(ready == 1 && colors > before && view.historyOffset == offset);
+        assert([view.selectedText isEqual:selection]);
+        [view followOutput];
+        [view stepFind:1];
+        assert(view.historyOffset == offset);
+
+        // Fire the one-shot deadline synchronously to retire a submitted
+        // frame before its completion can reach the main queue.
+        @autoreleasepool {
+            MTKView *active = [view valueForKey:@"canvas"];
+            host.hidden = YES;
+            NSTimer *deadline = [view valueForKey:@"retireTimer"];
+            assert(deadline.valid);
+            host.hidden = NO;
+            assert(!deadline.valid && active == [view valueForKey:@"canvas"]);
+            [active draw];
+            assert([[view valueForKey:@"inFlight"] unsignedIntValue] > 0);
+            [view removeFromSuperview];
+            [[view valueForKey:@"retireTimer"] fire];
+            assert(![view valueForKey:@"canvas"] && ![view valueForKey:@"grid"]);
+            feed(@"-detached");
+            window.exposed = NO;
+            [host addSubview:view];
+            drain(0.1);
+            assert(![view valueForKey:@"canvas"] && ![[view valueForKey:@"inFlight"] unsignedIntValue]);
+        }
+        const int detached = colors;
+        window.exposed = YES;
+        drain(0.4);
+        assert(colors > detached && ready == 1 && !window.visible);
+        assert([view.liveRows.lastObject hasPrefix:@"draft-restored-detached"]);
+        assert(![[view valueForKey:@"inFlight"] unsignedIntValue]);
+        [view removeFromSuperview];
+        puts("PASS: covered handoff, release, parser, history, find, grace, late completion and wake");
+    }
+}

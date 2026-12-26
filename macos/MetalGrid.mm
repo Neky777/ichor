@@ -5,7 +5,7 @@
 #include <unordered_map>
 #include <vector>
 
-// The GPU composites a background, a glyph mask, decorations and the cursor
+// The GPU composites a background, a glyph, decorations and the cursor
 // in one instanced pass. Coordinates are integral backing pixels.
 static NSString *const shader = @R"metal(
 #include <metal_stdlib>
@@ -29,8 +29,9 @@ vertex Varying grid_quad(uint v [[vertex_id]], uint i [[instance_id]],
     Varying o;
     o.pos = float4(p.x * 2 - 1, 1 - p.y * 2, 0, 1);
     o.px = local;
-    o.uv = uint2((t.slot % 64) * 2 * size.x, (t.slot / 64) * size.y);
-    o.fg = t.fg; o.bg = t.bg; o.flags = t.flags;
+    uint slot = t.slot & 4095u;
+    o.uv = uint2((slot % 64) * 2 * size.x, (slot / 64) * size.y);
+    o.fg = t.fg; o.bg = t.bg; o.flags = t.flags | (t.slot & 4096u);
     return o;
 }
 float3 rgb(uint c) {
@@ -43,21 +44,41 @@ fragment float4 ink(Varying in [[stage_in]], texture2d<float, access::read> atla
     float3 fg = rgb(in.fg), bg = rgb(in.bg);
     if (f & 2) fg = mix(bg, fg, 0.56);
     if (f & 32) { float3 tmp = fg; fg = bg; bg = tmp; }
-    float a = in.uv.x || in.uv.y ? atlas.read(in.uv + pixel).r : 0.0;
     uint thickness = max(1u, size.y / 18u);
-    if ((f & 8) && pixel.y >= size.y - thickness * 2 && pixel.y < size.y - thickness) a = 1;
-    if ((f & 128) && pixel.y >= size.y / 2 && pixel.y < size.y / 2 + thickness) a = 1;
-    if (f & 64) a = 0;
     if (f & 512) { fg = float3(1.0); bg = float3(0.27); }
     if ((f & 1024) && (pixel.x < thickness || pixel.y < thickness ||
                         pixel.x + thickness >= size.x || pixel.y + thickness >= size.y))
         return float4(0.60,0.60,0.60,1.0);
     if (f & 256) { fg = float3(0.0); bg = float3(0.94); }
+    if ((f & 64) || in.fg == in.bg) return float4(bg, 1);
+    if (((f & 8) && pixel.y >= size.y - thickness * 2 && pixel.y < size.y - thickness) ||
+        ((f & 128) && pixel.y >= size.y / 2 && pixel.y < size.y / 2 + thickness))
+        return float4(fg, 1);
+    if (f & 4096u) {
+        // Four adjacent R8 texels hold one premultiplied RGBA pixel.
+        uint2 p = in.uv + uint2(4 * pixel.x, pixel.y);
+        float3 src = float3(atlas.read(p).r, atlas.read(p + uint2(1,0)).r, atlas.read(p + uint2(2,0)).r);
+        float alpha = atlas.read(p + uint2(3,0)).r;
+        return float4(bg + (src - bg * alpha) * ((f & 2) ? 0.56 : 1.0), 1);
+    }
+    float a = in.uv.x || in.uv.y ? atlas.read(in.uv + pixel).r : 0.0;
     return float4(mix(bg, fg, a), 1);
 }
 )metal";
 
 struct Tile { uint32_t pos, width, slot, fg, bg, flags; };
+
+// Check the actual fallback fonts after Core Text shapes the whole cluster.
+static bool hasColorRun(CTLineRef line) {
+    CFArrayRef runs = CTLineGetGlyphRuns(line);
+    for (CFIndex i = 0; i < CFArrayGetCount(runs); ++i) {
+        CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, i);
+        CTFontRef font = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+        if (font && (CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs)) return true;
+    }
+    return false;
+}
+
 static uint32_t color(uint32_t c, uint32_t fallback) {
     static const uint32_t ansi[] = {
         0x101012,0xec6973,0x8fd5ab,0xecc587,0x78aff9,0xcc9ae6,0x83d3df,0xdedee1,
@@ -92,7 +113,8 @@ struct TileRow {
     CGSize _cellSize;
     std::unordered_map<uint64_t, uint32_t> _slots;
     std::unordered_map<std::u32string, uint32_t> _clusters;
-    std::vector<uint8_t> _mask, _dirty;
+    uint32_t _nextMask, _colorStart;
+    std::vector<uint8_t> _bitmap, _dirty;
     std::vector<ichor_IchorCell> _cells;
     ichor_IchorView _view;
     id<MTLBuffer> _buffers[3];
@@ -134,6 +156,10 @@ struct TileRow {
     desc.storageMode = MTLStorageModeShared;
     // The command buffer retains old pages until their last draw completes.
     _atlas = [_device newTextureWithDescriptor:desc];
+    // Masks grow up from slot 1. RGBA glyphs grow down in aligned groups
+    // of four slots, so a bitmap never crosses an atlas row.
+    _nextMask = 1;
+    _colorStart = 4096;
     _slots.clear();
     _clusters.clear();
 }
@@ -149,7 +175,6 @@ struct TileRow {
     _scale = scale;
     _tileWidth = MAX(1L, lround((_cellSize.width ?: 9) * scale));
     _tileHeight = MAX(1L, lround((_cellSize.height ?: 19) * scale));
-    _mask.resize(_tileWidth * 2 * _tileHeight);
     for (unsigned i = 0; i < 4; ++i) {
         NSFont *font = [NSFont monospacedSystemFontOfSize:14 * scale weight:(i & 1) ? NSFontWeightBold : NSFontWeightRegular];
         if (_baseFont) {
@@ -177,8 +202,7 @@ struct TileRow {
     return YES;
 }
 
-// Rasterize only on cache misses. CoreText handles font fallback and combines
-// the base with its mark. One slot has room for a double-width glyph.
+// Rasterize only on cache misses. Bit 12 tags color in the cached slot.
 - (uint32_t)glyph:(ichor_IchorCell)c width:(uint32_t)width row:(uint32_t)row x:(uint32_t)x {
     if ((c.scalar == 32 && !c.mark) || !c.scalar) return 0;
     unsigned face = (c.flags & 1) | ((c.flags & 4) >> 1);
@@ -195,7 +219,7 @@ struct TileRow {
         auto found = _slots.find(key);
         if (found != _slots.end()) return found->second;
     }
-    uint32_t slot = (uint32_t)(_slots.size() + _clusters.size()) + 1;
+    uint32_t slot;
     @autoreleasepool {
         NSString *text = [[NSString alloc] initWithBytes:scalars length:n * sizeof(uint32_t) encoding:NSUTF32LittleEndianStringEncoding];
         if (!text) return 0;
@@ -204,26 +228,40 @@ struct TileRow {
             NSFontAttributeName:font, NSForegroundColorAttributeName:NSColor.whiteColor
         }];
         CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr);
+        const bool rgba = (n > 1 || c.scalar >= 128) && hasColorRun(line)
+                       && std::find(scalars, scalars + n, 0xfe0eu) == scalars + n;
         const NSUInteger pitch = 2 * _tileWidth;
-        std::fill(_mask.begin(), _mask.end(), 0);
-        CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
-        CGContextRef ctx = CGBitmapContextCreate(_mask.data(), pitch, _tileHeight, 8, pitch, gray, kCGImageAlphaNone);
-        CGColorSpaceRelease(gray);
+        const NSUInteger stride = pitch * (rgba ? 4 : 1);
+        _bitmap.assign(stride * _tileHeight, 0);
+        CGColorSpaceRef space = rgba ? CGColorSpaceCreateDeviceRGB() : CGColorSpaceCreateDeviceGray();
+        CGContextRef ctx = CGBitmapContextCreate(_bitmap.data(), pitch, _tileHeight, 8, stride, space,
+                                                  rgba ? kCGImageAlphaPremultipliedLast : kCGImageAlphaNone);
+        CGColorSpaceRelease(space);
         if (!ctx) { CFRelease(line); return 0; }
         CGContextSetShouldAntialias(ctx, true);
         CGContextSetAllowsFontSmoothing(ctx, true);
         CGContextSetShouldSmoothFonts(ctx, true);
         CGContextSetShouldSubpixelPositionFonts(ctx, true);
         CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
-        CGFloat baseline = round((_tileHeight - font.ascender - font.descender) / 2);
-        CGFloat advance = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
-        CGFloat left = round((_tileWidth * width - advance) / 2);
-        CGContextSetTextPosition(ctx, left, baseline);
+        CGRect bounds = rgba ? CTLineGetImageBounds(line, ctx) : CGRectZero;
+        if (!CGRectIsEmpty(bounds)) {
+            CGFloat fit = std::min({1.0, _tileWidth * width / bounds.size.width, _tileHeight / bounds.size.height});
+            CGContextTranslateCTM(ctx, _tileWidth * width * 0.5, _tileHeight * 0.5);
+            CGContextScaleCTM(ctx, fit, fit);
+            CGContextSetTextPosition(ctx, -CGRectGetMidX(bounds), -CGRectGetMidY(bounds));
+        } else {
+            CGFloat baseline = round((_tileHeight - font.ascender - font.descender) / 2);
+            CGFloat advance = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+            CGFloat left = round((_tileWidth * width - advance) / 2);
+            CGContextSetTextPosition(ctx, left, baseline);
+        }
         CTLineDraw(line, ctx);
         CFRelease(line);
         CGContextRelease(ctx);
-        [_atlas replaceRegion:MTLRegionMake2D(slot % 64 * pitch, slot / 64 * _tileHeight, pitch, _tileHeight)
-                  mipmapLevel:0 withBytes:_mask.data() bytesPerRow:pitch];
+        slot = rgba ? (_colorStart -= 4) : _nextMask++;
+        [_atlas replaceRegion:MTLRegionMake2D(slot % 64 * pitch, slot / 64 * _tileHeight, stride, _tileHeight)
+                  mipmapLevel:0 withBytes:_bitmap.data() bytesPerRow:stride];
+        if (rgba) slot |= 4096u;
     }
     if (n > 1) _clusters.emplace(std::move(composed), slot);
     else _slots.emplace(key, slot);
@@ -305,7 +343,7 @@ struct TileRow {
             bool cursor = _view.cursor_visible && y == _view.cursor_y && x <= _view.cursor_x && _view.cursor_x < x + width;
             bool selected = _selection.length && index < NSMaxRange(_selection) && index + width > _selection.location;
             if (!selected && c.scalar == 32 && !c.mark && !c.bg && !(c.flags & 0xac) && !cursor) continue;
-            if (_slots.size() + _clusters.size() == 4095) { flush(); [self resetAtlas]; }
+            if (_nextMask + 4 > _colorStart) { flush(); [self resetAtlas]; }
             uint32_t glyph = [self glyph:c width:width row:_view.history_rows - (uint32_t)_historyOffset + y x:x];
             if (lastFG != c.fg) {
                 lastFG = c.fg;

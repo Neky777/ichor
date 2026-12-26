@@ -142,3 +142,17 @@ test "recycled rows hide stale glyphs and preserve erased background through edi
     assert t.cell(5, 1) == Option.Some(Cell { style: Style { bg: 0x01000001 } })
     assert t.cell(6, 1) == Option.Some(Cell {})
 }
+
+test "short history recycles full live rows and reflows Unicode after wrapping" {
+    let t = Terminal.new(160, 2, 3)
+    t.feed("A\r\nБ\r\n🙂\r\nD\r\nE\r\nF")
+    assert t.history(0) == Option.Some("Б") && t.history(2) == Option.Some("D")
+    assert t.line(0) == Option.Some("E") && t.line(1) == Option.Some("F")
+    t.feed("\x1b[160GX")
+    assert t.cell(159, 1) == Option.Some(Cell { scalar: 'X' })
+    t.feed("\r\nG\r\nH\r\nI\r\nJ\r\nK")
+    assert t.history(0) == Option.Some("G")
+    t.resize(80, 2)
+    assert t.history(2) == Option.Some("I")
+    assert t.line(0) == Option.Some("J") && t.line(1) == Option.Some("K")
+}

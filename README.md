@@ -4,9 +4,9 @@
 
 A person watches a build in a terminal. An agent wants the line that just changed. ICHOR gives both consumers a view of the same screen, even when no window is open.
 
-The **0.5 developer build** includes a headless core, a C library, an interactive Metal terminal and a reusable macOS view. [NEKYIA Alpha 21](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) uses ICHOR for local, worker and Linux-backed panes. New holders maintain the screen when detached. A pane can switch to SwiftTerm on the same live PTY.
+The **0.6 developer build** includes a headless core, a C library, an interactive Metal terminal and a reusable macOS view. [NEKYIA Alpha 25](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) uses ICHOR for local, worker and Linux-backed panes. New holders maintain the screen when detached. A pane can switch to SwiftTerm on the same live PTY.
 
-[0.5 display, search and worker reads](docs/alpha21.md) · [Parser ownership](docs/ownership.md) · [0.4 interaction and measurements](docs/alpha17.md) · [Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [0.3 interaction and measurements](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 baseline](docs/performance.md) · [Changelog](CHANGELOG.md)
+[0.6 memory, input and color](docs/alpha25.md) · [0.5 display, search and worker reads](docs/alpha21.md) · [Parser ownership](docs/ownership.md) · [0.4 interaction and measurements](docs/alpha17.md) · [Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [0.3 interaction and measurements](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 baseline](docs/performance.md) · [Changelog](CHANGELOG.md)
 
 ## Try it
 
@@ -99,6 +99,6 @@ Run `make compare` for a side-by-side comparison with vt100 0.18.1. This optiona
 
 Tested on Apple Silicon macOS. The core cross-compiles to static libraries for Linux x86-64 and arm64. NEKYIA links both Linux targets. The x86-64 holder has been exercised on Linux with a disposable worker under a real PTY. ARM64 runtime verification and a Linux graphical front end remain open.
 
-ICHOR supports a VT subset. Width and cluster formation use heuristics with a 16-scalar limit per cell. The Metal atlas draws emoji in monochrome. Complete Unicode segmentation, full kitty keyboard event reporting and inline image protocols remain open. Shell command hints depend on the program emitting OSC 133. The core treats output as data.
+ICHOR supports a VT subset. Width and cluster formation use heuristics with a 16-scalar limit per cell. Metal draws supported color emoji through the system font. Complete Unicode segmentation, full kitty keyboard event reporting and inline image protocols remain open. Shell command hints depend on the program emitting OSC 133. The core treats output as data.
 
 The repository is private. No public license has been issued.

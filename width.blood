@@ -14,9 +14,11 @@ namespace ichor
 /// Limits: this is a compact hand-written heuristic, not a full UAX #11
 /// table. Grid.join_cluster handles common sequences after decoding.
 /// Scalars are classified independently here, so
-/// ZWJ sequences, variation-selector sequences, flags (regional indicators
-/// are narrow), keycaps, and emoji modifiers are not measured as clusters;
-/// emoji modifiers inside the pictograph block count as 2. Emoji blocks
+/// ZWJ sequences, flags (regional indicators are narrow), keycaps, and
+/// emoji modifiers are not measured as clusters; emoji modifiers inside
+/// the pictograph block count as 2. Zero-width tag and variation-selector
+/// scalars attach to clusters; Grid.join_cluster applies VS16/VS15
+/// presentation widths. Emoji blocks
 /// are treated broadly as wide even where a scalar defaults to text
 /// presentation. Combining-mark coverage is curated (Latin, Cyrillic,
 /// Hebrew, Arabic, NKo, major Indic scripts, Thai, Lao, Tibetan, common
@@ -77,6 +79,7 @@ priv fn is_zero_width(c: u32) -> bool {
     // Joiners, bidi and format controls, variation selectors,
     // tag characters, and other default-ignorable scalars.
     if c == 0x061C
+        || c == 0x06DD
         || c == 0x070F
         || (c >= 0x0890 && c <= 0x0891)
         || c == 0x08E2
@@ -116,7 +119,8 @@ priv fn is_zero_width(c: u32) -> bool {
         || (c >= 0x07A6 && c <= 0x07B0)
         || (c >= 0x07EB && c <= 0x07F3)
         || c == 0x07FD
-        || (c >= 0x08D3 && c <= 0x08FF)
+        || (c >= 0x0898 && c <= 0x089F)
+        || (c >= 0x08CA && c <= 0x08FF)
         || (c >= 0x0900 && c <= 0x0902)
         || c == 0x093A
         || c == 0x093C
@@ -193,6 +197,23 @@ priv fn is_zero_width(c: u32) -> bool {
         || (c >= 0x0F8D && c <= 0x0F97)
         || (c >= 0x0F99 && c <= 0x0FBC)
         || c == 0x0FC6
+        || (c >= 0x102D && c <= 0x1030)
+        || (c >= 0x1032 && c <= 0x1037)
+        || (c >= 0x1039 && c <= 0x103A)
+        || (c >= 0x103D && c <= 0x103E)
+        || (c >= 0x1058 && c <= 0x1059)
+        || (c >= 0x105E && c <= 0x1060)
+        || (c >= 0x1071 && c <= 0x1074)
+        || c == 0x1082
+        || (c >= 0x1085 && c <= 0x1086)
+        || c == 0x108D
+        || c == 0x109D
+        || (c >= 0x135D && c <= 0x135F)
+        || (c >= 0x17B4 && c <= 0x17B5)
+        || (c >= 0x17B7 && c <= 0x17BD)
+        || c == 0x17C6
+        || (c >= 0x17C9 && c <= 0x17D3)
+        || c == 0x17DD
         || (c >= 0x1AB0 && c <= 0x1AFF)
         || (c >= 0x1DC0 && c <= 0x1DFF)
         || (c >= 0x2DE0 && c <= 0x2DFF)
@@ -207,6 +228,8 @@ priv fn is_zero_width(c: u32) -> bool {
         || (c >= 0xA670 && c <= 0xA672)
         || (c >= 0xA674 && c <= 0xA67D)
         || (c >= 0xA69E && c <= 0xA69F)
+        || (c >= 0xA8E0 && c <= 0xA8F1)
+        || c == 0xA8FF
         || (c >= 0xFE20 && c <= 0xFE2F) {
         return true
     }
@@ -215,6 +238,7 @@ priv fn is_zero_width(c: u32) -> bool {
     if (c >= 0x1160 && c <= 0x11FF)
         || (c >= 0x302A && c <= 0x302D)
         || (c >= 0x3099 && c <= 0x309A)
+        || c == 0x16FE4
         || (c >= 0xD7B0 && c <= 0xD7FF) {
         return true
     }

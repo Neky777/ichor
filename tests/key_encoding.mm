@@ -43,9 +43,17 @@ enum : unsigned short {
     KC_Return = 0x24, KC_L = 0x25, KC_J = 0x26, KC_K = 0x28,
     KC_N = 0x2D, KC_M = 0x2E,
     KC_Tab = 0x30, KC_Space = 0x31, KC_Delete = 0x33, KC_Escape = 0x35,
-    KC_KeypadEnter = 0x4C,
+    KC_F17 = 0x40,
+    KC_KeypadDecimal = 0x41, KC_KeypadMultiply = 0x43, KC_KeypadPlus = 0x45,
+    KC_KeypadDivide = 0x4B, KC_KeypadEnter = 0x4C, KC_KeypadMinus = 0x4E,
+    KC_F18 = 0x4F, KC_F19 = 0x50, KC_KeypadEquals = 0x51,
+    KC_Keypad0 = 0x52, KC_Keypad1 = 0x53, KC_Keypad2 = 0x54, KC_Keypad3 = 0x55,
+    KC_Keypad4 = 0x56, KC_Keypad5 = 0x57, KC_Keypad6 = 0x58, KC_Keypad7 = 0x59,
+    KC_F20 = 0x5A, KC_Keypad8 = 0x5B, KC_Keypad9 = 0x5C,
     KC_F5 = 0x60, KC_F6 = 0x61, KC_F7 = 0x62, KC_F3 = 0x63, KC_F8 = 0x64,
-    KC_F9 = 0x65, KC_F11 = 0x67, KC_F10 = 0x6D, KC_F12 = 0x6F,
+    KC_F9 = 0x65, KC_F11 = 0x67,
+    KC_F13 = 0x69, KC_F16 = 0x6A, KC_F14 = 0x6B, KC_F10 = 0x6D,
+    KC_F12 = 0x6F, KC_F15 = 0x71,
     KC_F4 = 0x76, KC_F2 = 0x78, KC_F1 = 0x7A,
     KC_Home = 0x73, KC_PageUp = 0x74, KC_ForwardDelete = 0x75, KC_End = 0x77,
     KC_PageDown = 0x79, KC_Left = 0x7B, KC_Right = 0x7C, KC_Down = 0x7D, KC_Up = 0x7E
@@ -176,6 +184,39 @@ int main() {
         expect("alt shift F4 kitty", keyBytes(key(KC_F4, ModOpt | ModShift, @"", @""), false, 1), "\x1b[1;4S");
         expect("ctrl F5", keyBytes(key(KC_F5, ModCtrl, @"", @""), false, 0), "\x1b[15;5~");
         expect("ctrl alt shift F12", keyBytes(key(KC_F12, ModCtrl | ModOpt | ModShift, @"", @""), false, 0), "\x1b[24;8~");
+
+        // F13..F20 have no xterm legacy form here; Kitty reports their
+        // dedicated functional key numbers only when disambiguation is active.
+        expectNil("F13 legacy drops", keyBytes(key(KC_F13, 0, @"", @""), false, 0));
+        expectNil("F13 unsupported kitty flags drop", keyBytes(key(KC_F13, 0, @"", @""), false, 6));
+        expect("F13 kitty", keyBytes(key(KC_F13, 0, @"", @""), false, 1), "\x1b[57376u");
+        expect("F14 shift kitty", keyBytes(key(KC_F14, ModShift, @"", @""), false, 1), "\x1b[57377;2u");
+        expect("F15 ctrl kitty", keyBytes(key(KC_F15, ModCtrl, @"", @""), false, 1), "\x1b[57378;5u");
+        expect("F16 alt kitty", keyBytes(key(KC_F16, ModOpt, @"", @""), false, 1), "\x1b[57379;3u");
+        expect("F17 all mods kitty", keyBytes(key(KC_F17, ModCtrl | ModOpt | ModShift, @"", @""), false, 1), "\x1b[57380;8u");
+        expect("F18 kitty", keyBytes(key(KC_F18, 0, @"", @""), false, 1), "\x1b[57381u");
+        expect("F19 alt kitty", keyBytes(key(KC_F19, ModOpt, @"", @""), false, 1), "\x1b[57382;3u");
+        expect("F20 ctrl kitty", keyBytes(key(KC_F20, ModCtrl, @"", @""), false, 1), "\x1b[57383;5u");
+        expectNil("cmd F13 stays hotkey", keyBytes(key(KC_F13, ModCmd, @"", @""), false, 1));
+
+        // Kitty disambiguation reports every keypad key with its dedicated
+        // code. Without the flag, legacy keypad text and Enter stay unchanged.
+        expectNil("keypad 0 legacy stays text", keyBytes(key(KC_Keypad0, 0, @"0", @"0"), false, 0));
+        expectNil("keypad 0 unsupported flags stays text", keyBytes(key(KC_Keypad0, 0, @"0", @"0"), false, 6));
+        expect("keypad 0 kitty", keyBytes(key(KC_Keypad0, 0, @"0", @"0"), false, 1), "\x1b[57399u");
+        expect("keypad 1 shift kitty", keyBytes(key(KC_Keypad1, ModShift, @"1", @"1"), false, 1), "\x1b[57400;2u");
+        expect("keypad 7 ctrl alt kitty", keyBytes(key(KC_Keypad7, ModCtrl | ModOpt, @"7", @"7"), false, 1), "\x1b[57406;7u");
+        expect("keypad 8 kitty", keyBytes(key(KC_Keypad8, 0, @"8", @"8"), false, 1), "\x1b[57407u");
+        expect("keypad 9 kitty", keyBytes(key(KC_Keypad9, 0, @"9", @"9"), false, 1), "\x1b[57408u");
+        expect("keypad decimal kitty", keyBytes(key(KC_KeypadDecimal, 0, @".", @"."), false, 1), "\x1b[57409u");
+        expect("keypad divide ctrl kitty", keyBytes(key(KC_KeypadDivide, ModCtrl, @"/", @"/"), false, 1), "\x1b[57410;5u");
+        expect("keypad multiply shift kitty", keyBytes(key(KC_KeypadMultiply, ModShift, @"*", @"*"), false, 1), "\x1b[57411;2u");
+        expect("keypad minus alt kitty", keyBytes(key(KC_KeypadMinus, ModOpt, @"-", @"-"), false, 1), "\x1b[57412;3u");
+        expect("keypad plus ctrl alt kitty", keyBytes(key(KC_KeypadPlus, ModCtrl | ModOpt, @"+", @"+"), false, 1), "\x1b[57413;7u");
+        expect("keypad enter kitty", keyBytes(key(KC_KeypadEnter, 0, @"\r", @"\r"), false, 1), "\x1b[57414u");
+        expect("keypad enter shift kitty", keyBytes(key(KC_KeypadEnter, ModShift, @"\r", @"\r"), false, 1), "\x1b[57414;2u");
+        expect("keypad equals ctrl shift kitty", keyBytes(key(KC_KeypadEquals, ModCtrl | ModShift, @"=", @"="), false, 1), "\x1b[57415;6u");
+        expectNil("cmd keypad enter stays hotkey", keyBytes(key(KC_KeypadEnter, ModCmd, @"\r", @"\r"), false, 1));
 
         // Ctrl+A..Z legacy, with modifiers, and kitty CSA u.
         const unsigned short letters[26] = {

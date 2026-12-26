@@ -27,6 +27,11 @@ priv fn promotes(base: u32, cp: u32, width: u64) -> bool {
         || (cp == 0x20e3 && key_base(base))
 }
 
+// CJK angle brackets are wide but not emoji, so VS15 must not narrow them.
+priv fn text_selector_base(cp: u32) -> bool {
+    pictograph(cp) && cp != 0x2329 && cp != 0x232a
+}
+
 // Resolve against the grid, so a feed boundary never finalizes a cluster.
 // A positive-width scalar can join only as a flag pair, tone or ZWJ target.
 fn Grid.join_cluster(mut g: Grid, cp: u32, width: u64, modes: Modes, rev: u64) -> bool {
@@ -50,6 +55,24 @@ fn Grid.join_cluster(mut g: Grid, cp: u32, width: u64, modes: Modes, rev: u64) -
     if width != 0 && !regional(cp) && !tone(cp) && scalars[n - 1] != 0x200d { return false }
     if n == 16 { return width == 0 || tone(cp) }
     scalars[n] = cp
+    // VS15 selects text presentation for an emoji base. Shrink only a
+    // freshly written wide cell; joins and free cursor moves keep width.
+    if wide && cp == 0xfe0e && text_selector_base(c.scalar)
+        && (g.cursor.pending || g.cursor.x == x + 2) {
+        let joined = false
+        for i in 1..n {
+            let extra = scalars[i]
+            if extra == 0x200d
+                || (extra != 0xfe0e && extra != 0xfe0f && cell_width(extra) != 0) {
+                joined = true
+            }
+        }
+        if !joined {
+            g.lines[slot].erase(x + 1, x + 2, Style { bg: c.style.bg }, rev)
+            g.cursor.x = x + 1
+            g.cursor.pending = false
+        }
+    }
     if !wide && promotes(c.scalar, cp, width) && g.cols > 1 {
         let blank = g.blank_style()
         if x + 1 == g.cols && modes.wrap {
@@ -78,13 +101,20 @@ fn Grid.join_cluster(mut g: Grid, cp: u32, width: u64, modes: Modes, rev: u64) -
 }
 
 // Width-one reflow retains wide clusters without a continuation cell.
-// Recover promotions using the same rules as join_cluster.
+// Recover promotions and VS15 text presentation like join_cluster.
 fn Row.single_wide(row: Row) -> bool {
     let c = row.cell(0)
-    if cell_width(c.scalar) == 2 { return true }
-    if c.mark == 0 { return false }
+    if c.mark == 0 { return cell_width(c.scalar) == 2 }
     let scalars: [u32; 16] = [0; 16]
     let n = row.cluster(0, mut scalars)
+    let selector: u32 = 0
+    for i in 1..n {
+        let cp = scalars[i]
+        if cp == 0xfe0e || cp == 0xfe0f { selector = cp }
+        else if cell_width(cp) != 0 { return true }
+    }
+    if selector == 0xfe0e && text_selector_base(c.scalar) { return false }
+    if cell_width(c.scalar) == 2 { return true }
     for i in 1..n {
         let cp = scalars[i]
         if promotes(c.scalar, cp, cell_width(cp)) { return true }

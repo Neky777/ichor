@@ -77,6 +77,31 @@ inline char ansiShift(char c) {
     }
 }
 
+// Kitty disambiguation replaces keypad legacy aliases with dedicated key
+// codes. Zero means the key is not on the numeric keypad.
+inline uint32_t kittyKeypad(unsigned short code) {
+    switch (code) {
+        case 0x52: return 57399; // Keypad 0
+        case 0x53: return 57400; // Keypad 1
+        case 0x54: return 57401; // Keypad 2
+        case 0x55: return 57402; // Keypad 3
+        case 0x56: return 57403; // Keypad 4
+        case 0x57: return 57404; // Keypad 5
+        case 0x58: return 57405; // Keypad 6
+        case 0x59: return 57406; // Keypad 7
+        case 0x5B: return 57407; // Keypad 8
+        case 0x5C: return 57408; // Keypad 9
+        case 0x41: return 57409; // Keypad Decimal
+        case 0x4B: return 57410; // Keypad Divide
+        case 0x43: return 57411; // Keypad Multiply
+        case 0x4E: return 57412; // Keypad Subtract
+        case 0x45: return 57413; // Keypad Add
+        case 0x4C: return 57414; // Keypad Enter
+        case 0x51: return 57415; // Keypad Equal
+        default: return 0;
+    }
+}
+
 inline bool asciiLetter(unichar c, char &lower) {
     if (c >= 'a' && c <= 'z') { lower = char(c); return true; }
     if (c >= 'A' && c <= 'Z') { lower = char(c - 'A' + 'a'); return true; }
@@ -110,7 +135,8 @@ inline bool ctrlByte(unichar c, uint8_t &byte) {
 // keyBytes returns nil for Cmd, unknown keys, and printable text without Ctrl
 // (the caller handles text through interpretKeyEvents/IME, including Option
 // composed characters and dead keys). With kittyFlags bit 0 (disambiguate),
-// Esc, modified C0 keys and all Ctrl+ASCII combinations use CSI u.
+// Esc, modified C0 keys and all Ctrl+ASCII combinations use CSI u, and keypad
+// keys and F13-F20 use their Kitty functional key numbers.
 inline NSData *keyBytes(NSEvent *event, bool applicationCursor, uint32_t kittyFlags) {
     if (!event) return nil;
     const NSEventModifierFlags flags = event.modifierFlags;
@@ -121,6 +147,11 @@ inline NSData *keyBytes(NSEvent *event, bool applicationCursor, uint32_t kittyFl
     const unsigned mod = detail::modifiers(flags);
     const bool kitty = (kittyFlags & 1u) != 0;
     const bool app = applicationCursor;
+
+    if (kitty) {
+        if (const uint32_t keypad = detail::kittyKeypad(event.keyCode))
+            return detail::data(detail::csiU(keypad, mod));
+    }
 
     switch (event.keyCode) {
         case 0x24: case 0x4C: // Return, keypad Enter
@@ -160,6 +191,14 @@ inline NSData *keyBytes(NSEvent *event, bool applicationCursor, uint32_t kittyFl
         case 0x6D: return detail::data(detail::csiTilde(21, mod)); // F10
         case 0x67: return detail::data(detail::csiTilde(23, mod)); // F11
         case 0x6F: return detail::data(detail::csiTilde(24, mod)); // F12
+        case 0x69: return kitty ? detail::data(detail::csiU(57376, mod)) : nil; // F13
+        case 0x6B: return kitty ? detail::data(detail::csiU(57377, mod)) : nil; // F14
+        case 0x71: return kitty ? detail::data(detail::csiU(57378, mod)) : nil; // F15
+        case 0x6A: return kitty ? detail::data(detail::csiU(57379, mod)) : nil; // F16
+        case 0x40: return kitty ? detail::data(detail::csiU(57380, mod)) : nil; // F17
+        case 0x4F: return kitty ? detail::data(detail::csiU(57381, mod)) : nil; // F18
+        case 0x50: return kitty ? detail::data(detail::csiU(57382, mod)) : nil; // F19
+        case 0x5A: return kitty ? detail::data(detail::csiU(57383, mod)) : nil; // F20
         default: break;
     }
 

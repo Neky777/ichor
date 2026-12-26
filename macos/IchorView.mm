@@ -26,7 +26,9 @@ static NSUInteger users;
 
 @implementation IchorView {
     CADisplayLink *_clock;
-    BOOL _dirty, _primed, _primeQueued;
+    BOOL _dirty, _primed, _primeQueued, _displayRequested, _hasFrame;
+    NSTimer *_retireTimer;
+    uint64_t _displayGeneration;
     MTKView *_canvas;
     MetalGrid *_grid;
     NSFont *_baseFont;
@@ -88,14 +90,70 @@ static NSUInteger users;
     return [self setColumns:_port.cols rows:_port.rows];
 }
 
+- (BOOL)displayVisible {
+    return self.window && !self.isHiddenOrHasHiddenAncestor &&
+           (self.window.occlusionState & NSWindowOcclusionStateVisible);
+}
+
+- (BOOL)maySubmitFrame {
+    // Only the initial handoff may submit into a covered window.
+    return self.window && !self.isHiddenOrHasHiddenAncestor &&
+           ((!_hasFrame && !_primed) || (self.window.occlusionState & NSWindowOcclusionStateVisible));
+}
+
+- (void)retireDisplay {
+    ++_displayGeneration;
+    [self resetFrameClock];
+    _primeQueued = _primed = _drawPending = NO;
+    _inFlight = 0;
+    // Committed command buffers retain their resources until completion.
+    // Never wait on the GPU or let old callbacks touch a replacement grid.
+    _canvas.delegate = nil;
+    [_canvas releaseDrawables];
+    [_canvas removeFromSuperview];
+    _canvas = nil;
+    _grid = nil;
+}
+
+- (void)updateDisplayVisibility {
+    if (!_displayRequested) return;
+    if ([self displayVisible]) {
+        [_retireTimer invalidate];
+        _retireTimer = nil;
+    } else {
+        [self resetFrameClock];
+        _drawPending = NO;
+        if (_canvas && !_retireTimer) {
+            __weak IchorView *weakSelf = self;
+            _retireTimer = [NSTimer timerWithTimeInterval:2 repeats:NO block:^(NSTimer *timer) {
+                IchorView *view = weakSelf;
+                if (!view || timer != view->_retireTimer) return;
+                view->_retireTimer = nil;
+                if ([view displayVisible]) return;
+                // A slow first handoff must still notify the host. Its
+                // completion restarts the grace without polling the GPU.
+                if (!view->_hasFrame && (view->_inFlight ||
+                    (view->_primeQueued && [view maySubmitFrame]))) return;
+                [view retireDisplay];
+            }];
+            [NSRunLoop.mainRunLoop addTimer:_retireTimer forMode:NSRunLoopCommonModes];
+        }
+    }
+    if (![self maySubmitFrame]) return;
+    if (_findPanel) self.needsLayout = YES;
+    if (_canvas) [self invalidateFrame];
+    else [self scheduleFrame];
+}
+
 - (BOOL)prepareDisplay {
-    if (_canvas) return YES;
+    if (_canvas || (_displayRequested && ![self maySubmitFrame])) return YES;
     CGFloat scale = self.window.backingScaleFactor ?: NSScreen.mainScreen.backingScaleFactor ?: 1;
     _grid = [[MetalGrid alloc] initWithTerminal:_port.handle scale:scale];
     if (!_grid) return NO;
     if (_baseFont) [_grid configureFont:_baseFont cellSize:_cellSize];
     _grid.projectColor = _projectColor;
     _canvas = [[MTKView alloc] initWithFrame:self.bounds device:_grid.device];
+    if (!_canvas) { _grid = nil; return NO; }
     _canvas.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
     _canvas.autoResizeDrawable = NO;
     _canvas.paused = YES;
@@ -104,13 +162,21 @@ static NSUInteger users;
     _canvas.preferredFramesPerSecond = self.window.screen.maximumFramesPerSecond ?: NSScreen.mainScreen.maximumFramesPerSecond ?: 60;
     _canvas.enableSetNeedsDisplay = NO;
     _canvas.delegate = self;
-    [self addSubview:_canvas];
+    [self addSubview:_canvas positioned:NSWindowBelow relativeTo:nil];
     [_rail removeFromSuperlayer];
     [self.layer addSublayer:_rail];
-    return [self setColumns:_port.cols rows:_port.rows];
+    if (![self setColumns:_port.cols rows:_port.rows]) {
+        [self retireDisplay];
+        return NO;
+    }
+    _displayRequested = YES;
+    self.needsLayout = YES;
+    [self updateDisplayVisibility];
+    return YES;
 }
 
 - (void)dealloc {
+    [_retireTimer invalidate];
     [_clock invalidate];
     _canvas.delegate = nil;
     if (_port.handle) ichor_destroy(_port.handle);
@@ -122,12 +188,12 @@ static NSUInteger users;
 // The embedding control routes clicks, links, wheel events and drops.
 - (NSView *)hitTest:(NSPoint)point { return !self.inputTarget && [super hitTest:point] ? self : nil; }
 - (BOOL)hasScrollback { return !_port.state.alternate && _port.state.history_rows != 0; }
-- (void)viewDidHide { [self dismissFind:NO]; [super viewDidHide]; }
+- (void)viewDidHide { [self dismissFind:NO]; [super viewDidHide]; [self updateDisplayVisibility]; }
 - (void)viewWillMoveToWindow:(NSWindow *)window {
     if (window != self.window) [self dismissFind:NO];
     [super viewWillMoveToWindow:window];
 }
-- (void)viewDidUnhide { [super viewDidUnhide]; [self invalidateFrame]; }
+- (void)viewDidUnhide { [super viewDidUnhide]; [self updateDisplayVisibility]; }
 - (void)resetCursorRects { [self addCursorRect:self.bounds cursor:NSCursor.IBeamCursor]; }
 - (NSUInteger)historyOffset { return _port.offset; }
 - (void)layout {
@@ -153,23 +219,28 @@ static NSUInteger users;
 // The link follows the pane across screens. One empty tick puts it to
 // sleep. The weak proxy lets an idle pane and its Metal resources go away.
 - (void)scheduleFrame {
-    if (!self.window) return;
     // A background launch may never receive a display tick. Submit the
     // initial grid once after layout so the host can finish its handoff.
     if (!_primed) {
         if (_primeQueued) return;
         _primeQueued = YES;
+        const auto generation = _displayGeneration;
         __weak IchorView *weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{
             IchorView *view = weakSelf;
-            if (!view) return;
+            if (!view || generation != view->_displayGeneration) return;
+            // AppKit can still be walking the view tree during unhide.
+            if (!view->_canvas && [view maySubmitFrame] && ![view prepareDisplay]) {
+                view->_primeQueued = NO;
+                [view failed];
+                return;
+            }
+            if (!view->_primed && [view maySubmitFrame]) [view layoutSubtreeIfNeeded];
             view->_primeQueued = NO;
-            if (!view->_primed && view.window && !view.isHiddenOrHasHiddenAncestor)
-                [view->_canvas draw];
+            if (!view->_primed && [view maySubmitFrame]) [view->_canvas draw];
         });
         return;
     }
-    if (!(self.window.occlusionState & NSWindowOcclusionStateVisible)) return;
     if (!_clock) {
         IchorFrameClock *target = [IchorFrameClock new];
         target.owner = self;
@@ -184,8 +255,8 @@ static NSUInteger users;
     if (_clock.paused) _clock.paused = NO;
 }
 - (void)tick:(CADisplayLink *)clock {
-    if (!_dirty || self.isHiddenOrHasHiddenAncestor ||
-        !(self.window.occlusionState & NSWindowOcclusionStateVisible)) {
+    if (clock != _clock) return;
+    if (!_dirty || ![self displayVisible]) {
         clock.paused = YES;
         _dirty = NO;
         return;
@@ -194,7 +265,7 @@ static NSUInteger users;
     [_canvas draw];
 }
 - (void)invalidateFrame {
-    if (!_canvas || !_port.rows || self.isHiddenOrHasHiddenAncestor) return;
+    if (!_canvas || !_port.rows || ![self maySubmitFrame]) return;
     // The usual case stays on the live screen. Don't start a layer
     // transaction or touch the scroll indicator for every PTY packet.
     if (!_port.offset && _rail.hidden) {
@@ -234,8 +305,7 @@ static NSUInteger users;
 
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {}
 - (void)drawInMTKView:(MTKView *)view {
-    if (!_port.rows || self.isHiddenOrHasHiddenAncestor || NSIsEmptyRect(view.bounds) ||
-        !self.window || (_primed && !(self.window.occlusionState & NSWindowOcclusionStateVisible))) return;
+    if (view != _canvas || !_port.rows || NSIsEmptyRect(view.bounds) || ![self maySubmitFrame]) return;
     // Keep AppKit responsive even when the GPU falls behind. The next
     // completion schedules one redraw of the newest grid, with no lost bytes.
     if (_inFlight >= 2) { _drawPending = YES; return; }
@@ -247,11 +317,11 @@ static NSUInteger users;
         else { _retries = 0; [self failed]; }
         return;
     }
+    if (_findPanel && _findTop != _port.top()) [self drawFind];
     _primed = YES;
     _dirty = NO;
     _retries = 0;
     _drawPending = NO;
-    if (_findPanel && _findTop != _port.top()) [self drawFind];
     if (self.nextPresentation) {
         void (^presented)(NSTimeInterval) = self.nextPresentation;
         self.nextPresentation = nil;
@@ -265,26 +335,33 @@ static NSUInteger users;
     auto span = _port.visible();
     _grid.selection = NSMakeRange(span.first, span.second - span.first);
     __weak IchorView *weakSelf = self;
+    const auto generation = _displayGeneration;
     ++_inFlight;
     BOOL submitted = [_grid render:drawable.texture drawable:drawable completion:^(BOOL ok) {
         dispatch_async(dispatch_get_main_queue(), ^{
             IchorView *view = weakSelf;
-            if (!view) return;
+            if (!view || generation != view->_displayGeneration) return;
             --view->_inFlight;
             if (!ok) { [view failed]; return; }
+            if (!view->_hasFrame) {
+                view->_hasFrame = YES;
+                if (!view->_retireTimer && ![view displayVisible]) [view updateDisplayVisibility];
+            }
             if (view.firstFrame) {
                 void (^ready)(void) = view.firstFrame;
                 view.firstFrame = nil;
                 ready();
             }
-            if (view->_drawPending) { view->_drawPending = NO; [view->_canvas draw]; }
+            if (generation == view->_displayGeneration && view->_drawPending && [view maySubmitFrame]) {
+                view->_drawPending = NO;
+                [view->_canvas draw];
+            }
         });
     }] != nil;
     if (!submitted) { --_inFlight; [self failed]; }
 }
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
-    _primed = NO;
     [self resetFrameClock];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center removeObserver:self name:NSWindowDidBecomeKeyNotification object:nil];
@@ -298,7 +375,7 @@ static NSUInteger users;
             [center addObserver:self selector:@selector(focusChanged:) name:name object:self.window];
     }
     [self updateFocus];
-    [self invalidateFrame];
+    [self updateDisplayVisibility];
 }
 - (void)resetFrameClock {
     [_clock invalidate];
@@ -308,7 +385,7 @@ static NSUInteger users;
 }
 - (void)windowChanged:(NSNotification *)note {
     if ([note.name isEqual:NSWindowDidChangeScreenNotification]) [self resetFrameClock];
-    [self invalidateFrame];
+    [self updateDisplayVisibility];
 }
 - (void)focusChanged:(NSNotification *)note { [self updateFocus]; }
 - (void)updateFocus {
@@ -347,8 +424,8 @@ static NSUInteger users;
         const auto now = CACurrentMediaTime();
         const bool recent = now < _echoUntil;
         if (!recent) _echoUntil = 0;
-        if (recent && (!_clock || _clock.paused) && _inFlight < 2 && !_port.offset && _canvas && self.window &&
-            !self.isHiddenOrHasHiddenAncestor && (self.window.occlusionState & NSWindowOcclusionStateVisible) &&
+        if (recent && (!_clock || _clock.paused) && _inFlight < 2 && !_port.offset && _canvas &&
+            [self displayVisible] &&
             now - _lastImmediate >= 1. / MAX(1, _canvas.preferredFramesPerSecond)) {
             _lastImmediate = now;
             [_canvas draw];
@@ -378,7 +455,7 @@ static NSUInteger users;
     [_findPanel layoutField];
 }
 - (void)drawFind {
-    if (!_findPanel) return;
+    if (!_findPanel || !_canvas || ![self maySubmitFrame]) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _findTop = _port.top();

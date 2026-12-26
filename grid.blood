@@ -214,17 +214,42 @@ fn Grid.copy_row(mut g: Grid, from: u64, to: u64, rev: u64) {
     g.lines[dest].changed = rev
 }
 
+// Only history can have short storage. Reads beyond "written" already
+// use the lazy background. Pass the full buffer on to the new bottom
+// row, and reuse the evicted prefix once the ring wraps.
+priv fn Row.archive_prefix(mut row: Row, move spare: Vec<u32>) -> Vec<u32> {
+    let prefix = move spare
+    prefix.clear()
+    for x in 0..row.written { prefix.push(row.cells[x]) }
+    // A length of one identifies a real one-column grid during reflow.
+    if row.written == 1 { prefix.push(32) }
+    let full = move row.cells
+    row.cells = move prefix
+    move full
+}
+
 // Set the boundary as we recycle the oldest slot. The common full
 // screen line feed needs no second lookup of the new bottom row.
 priv fn Grid.archive(mut g: Grid, start: LineStart, rev: u64) {
     g.archived += 1
     g.scrolled = rev
     if g.lines.len() < g.rows + g.limit {
-        let blank = Row.blank(g.cols, g.blank_style(), rev)
+        let top = g.visible(0)
+        let used = g.lines[top].written
+        let blank = if g.cols >= 64 && used <= g.cols / 2 {
+            let cells = g.lines[top].archive_prefix(Vec.with_capacity<u32>(std.num.max(2, used)))
+            Row { cells: move cells, blank_bg: g.cursor.pen.bg, blank_end: g.cols.to_u16(), changed: rev }
+        } else { Row.blank(g.cols, g.blank_style(), rev) }
         blank.start = start
         g.lines.push(move blank)
     } else {
         let oldest = g.first
+        if g.lines[oldest].cells.len() < g.cols {
+            let top = g.visible(0)
+            let spare = std.mem.replace(mut g.lines[oldest].cells, Vec.new<u32>())
+            let cells = g.lines[top].archive_prefix(move spare)
+            g.lines[oldest].cells = move cells
+        }
         g.first = g.index(1)
         g.lines[oldest].clear(g.cursor.pen.bg, start, rev)
     }
