@@ -90,3 +90,21 @@ test "non-Latin agent output clusters marks and jamo in place" {
     assert t.cell(18, 0) == Option.Some(Cell { scalar: 0x3042 })
     assert t.cell(20, 0) == Option.Some(Cell { scalar: 0xFF76 })
 }
+
+test "split supplementary marks stay with wide and narrow bases at the margin" {
+    let seq = "a中\u{1D167}\u{1D17B}\u{1E08F}\u{1E922}\u{1E944}x"
+    let data = std.bytes.of_str(seq)
+    for at in 0..=data.len() {
+        let t = Terminal.new(3, 1, 3)
+        t.feed(data[..at])
+        t.feed(data[at..])
+        assert t.history(0) == Option.Some("a中\u{1D167}\u{1D17B}\u{1E08F}")
+        assert t.line(0) == Option.Some("\u{1E922}\u{1E944}x") && t.cursor_x() == 2
+        t.resize(8, 1)
+        assert t.line(0) == Option.Some(seq.clone()) && t.cursor_x() == 5
+        let buf: [u32; 16] = [0; 16]
+        assert t.screen.lines[0].cluster(1, mut buf) == 4 && buf[3] == 0x1E08F
+        assert t.cell(2, 0) == Option.Some(Cell { scalar: 0 })
+        assert t.cell(3, 0) == Option.Some(Cell { scalar: 0x1E922, mark: 0x1E944 })
+    }
+}

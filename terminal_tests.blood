@@ -192,3 +192,105 @@ test "compact history covers medium and narrow rows and moves on height resize" 
     assert medium.screen.lines[medium.screen.index(3)].cells.len() == 2
     assert medium.line(0) == Option.Some("e")
 }
+
+test "tab stops follow HTS TBC CHT and CBT within bounds" {
+    let t = Terminal.new(20, 1, 0)
+    t.feed("\x1b[6G\x1bH\r\tX")
+    assert t.line(0) == Option.Some("     X") && t.cursor_x() == 6
+    t.feed("\tY")
+    assert t.line(0) == Option.Some("     X  Y") && t.cursor_x() == 9
+    t.feed("\x1b[3Z")
+    assert t.cursor_x() == 0
+    t.feed("\x1b[2Z")
+    assert t.cursor_x() == 0
+    t.feed("\x1b[9G\x1b[2I")
+    assert t.cursor_x() == 19
+    t.feed("\x1b[9G\x1b[0g\r\t")
+    assert t.cursor_x() == 5
+    t.feed("\x1b[3g\r\t")
+    assert t.cursor_x() == 19
+    t.feed("\x1b[9G\x1b[2Z")
+    assert t.cursor_x() == 0
+    // Tab stops survive alternate screen switches and reset with ESC c.
+    t.feed("\x1b[?1049h\x1b[?1049l\x1bc\r\t")
+    assert t.cursor_x() == 8
+}
+
+test "mode 1048 saves and restores cursor and attributes" {
+    let t = Terminal.new(10, 3, 0)
+    t.feed("AB\x1b[32m\x1b[?1048h\x1b[0m\r\nCD")
+    assert t.line(0) == Option.Some("AB") && t.line(1) == Option.Some("CD")
+    assert t.cursor_x() == 2 && t.cursor_y() == 1
+    t.feed("\x1b[?1048lZ")
+    assert t.line(0) == Option.Some("ABZ") && t.cursor_x() == 3 && t.cursor_y() == 0
+    assert t.cell(2, 0) == Option.Some(Cell { scalar: 'Z', style: Style { fg: 0x01000002 } })
+}
+
+test "DECRQM reports tracked modes and ESC Z identifies the terminal" {
+    let t = Terminal.new(12, 3, 0)
+    t.feed("\x1b[?25l\x1b[?2004h\x1b[?2026h\x1b[?25$$p\x1b[?2004$$p\x1b[?2026$$p")
+    t.feed("\x1b[4$$p\x1b[4h\x1b[4$$p\x1b[?1049h\x1b[?1049$$p\x1b[?6$$p\x1b[?7$$p\x1b[?1$$p")
+    t.feed("\x1b[?1000h\x1b[?1000$$p\x1b[?9999$$p\x1b[?25;1$$p\x1bZ")
+    let expected = "\x1b[?25;2$$y\x1b[?2004;1$$y\x1b[?2026;0$$y\x1b[4;2$$y\x1b[4;1$$y\x1b[?1049;1$$y\x1b[?6;2$$y\x1b[?7;1$$y\x1b[?1;2$$y\x1b[?1000;1$$y\x1b[?9999;0$$y\x1b[?1;2c"
+    let raw = std.bytes.of_str(expected)
+    let out: [u8; 512] = [0; 512]
+    let n = t.replies.drain(mut out)
+    assert n == raw.len()
+    for i in 0..n { assert out[i] == raw[i] }
+    assert t.replies.drain(mut out) == 0
+}
+
+test "DECSTBM clamps oversized rows and keeps invalid regions inert" {
+    let t = Terminal.new(6, 4, 4)
+    t.feed("00\r\n11\r\n22\r\n33")
+    t.feed("\x1b[2;999r\x1b[4;1H\nNEW")
+    assert t.line(0) == Option.Some("00")
+    assert t.line(1) == Option.Some("22")
+    assert t.line(2) == Option.Some("33")
+    assert t.line(3) == Option.Some("NEW")
+    assert t.screen.top == 1 && t.screen.bottom == 3
+    t.feed("\x1b[1;3H\x1b[4;2r")
+    assert t.screen.top == 1 && t.screen.bottom == 3
+    assert t.cursor_x() == 2 && t.cursor_y() == 0
+    t.feed("X")
+    assert t.line(0) == Option.Some("00X")
+}
+
+test "DECSTR soft reset clears modes pen margins and homes without erasing" {
+    let t = Terminal.new(8, 4, 2)
+    t.feed("hi\r\n\x1b[31m\x1b[4h\x1b[?7l\x1b[?6h\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[2;3r\x1b[2;2H")
+    t.feed("\x1b[!p")
+    assert t.line(0) == Option.Some("hi")
+    assert t.cursor_x() == 0 && t.cursor_y() == 0 && t.cursor_visible()
+    assert t.modes.wrap && !t.modes.insert
+    assert !t.screen.cursor.origin && t.screen.top == 0 && t.screen.bottom == 3
+    assert !t.bracketed && t.input == 0
+    t.feed("x")
+    assert t.line(0) == Option.Some("xi")
+    assert t.cell(0, 0) == Option.Some(Cell { scalar: 'x' })
+}
+
+test "new VT sequences replay identically across every chunk split" {
+    let seq = "ab\tc\x1b[3G\x1bH\r\t\x1b[2I\x1b[1Z\x1b[6G\x1b[0g\x1b[3g\r\t\x1b[?1048h\x1b[2;2H\x1b[31m\x1b[?1048lX\x1b[?2004h\x1b[?2004$$p\x1b[?9999$$p\x1b[2;999r\x1b[3;1H\nZ\x1b[!p\x1bZ"
+    let whole = Terminal.new(16, 4, 3)
+    whole.feed(seq)
+    let expected: [u8; 256] = [0; 256]
+    let en = whole.replies.drain(mut expected)
+    assert en > 0
+    let raw = std.bytes.of_str(seq)
+    for at in 0..=raw.len() {
+        let t = Terminal.new(16, 4, 3)
+        t.feed(raw[..at])
+        t.feed(raw[at..])
+        assert t.cursor_x() == whole.cursor_x() && t.cursor_y() == whole.cursor_y()
+        assert t.cursor_visible() == whole.cursor_visible()
+        assert t.alternate() == whole.alternate()
+        for y in 0..4 {
+            for x in 0..16 { assert t.cell(x, y) == whole.cell(x, y) }
+        }
+        let out: [u8; 256] = [0; 256]
+        let n = t.replies.drain(mut out)
+        assert n == en
+        for i in 0..n { assert out[i] == expected[i] }
+    }
+}

@@ -132,6 +132,21 @@ inline bool ctrlByte(unichar c, uint8_t &byte) {
 
 } // namespace detail
 
+// Keep AppKit menu equivalents on Latin layouts (including Dvorak).
+// With Cyrillic keys use the physical shortcut, never the composed text.
+inline char editingKey(NSEvent *event) {
+    constexpr auto mask = NSEventModifierFlagCommand | NSEventModifierFlagShift |
+                          NSEventModifierFlagControl | NSEventModifierFlagOption;
+    if ((event.modifierFlags & mask) != NSEventModifierFlagCommand) return 0;
+    NSString *raw = event.charactersIgnoringModifiers;
+    char key = 0;
+    if (raw.length == 1 && [raw characterAtIndex:0] < 128)
+        detail::asciiLetter([raw characterAtIndex:0], key);
+    else
+        key = detail::ansiBase(event.keyCode);
+    return key == 'a' || key == 'c' || key == 'v' ? key : 0;
+}
+
 // keyBytes returns nil for Cmd, unknown keys, and printable text without Ctrl
 // (the caller handles text through interpretKeyEvents/IME, including Option
 // composed characters and dead keys). With kittyFlags bit 0 (disambiguate),

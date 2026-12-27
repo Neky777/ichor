@@ -1,6 +1,6 @@
-# ICHOR for macOS · Preview 1
+# ICHOR for macOS · Preview 2
 
-ICHOR.app is a local terminal built on the ICHOR 0.8 Blood core and the Metal view used by NEKYIA. Each tab opens a new shell. Existing NEKYIA sessions, projects and agent settings stay separate.
+ICHOR.app is a local terminal built on the ICHOR 0.9 Blood core and the Metal view used by NEKYIA. Each tab opens a new shell. Existing NEKYIA sessions, projects and agent settings stay separate.
 
 ## Build and run
 
@@ -23,7 +23,7 @@ The build draws the app icon locally, signs the bundle ad hoc and verifies the s
 | ⌘1 through ⌘8, ⌘9 | Select a tab by position, or the last tab with ⌘9 |
 | ⇧⌘[ and ⇧⌘] | Select the previous or next tab |
 | ⌘F, ⌘G, ⇧⌘G | Find text, go forward or go back |
-| ⌘C, ⌘V, ⌘A | Copy, paste or select all |
+| ⌘C, ⌘V, ⌘A | Copy, paste or select all in the focused terminal, including on a Russian layout |
 | ⌘=, ⌘−, ⌘0 | Change the font size in this tab or return to 14 pt |
 | ⌘↓ | Follow new output |
 | ⌘W, ⌘Q | Close the tab or quit ICHOR |

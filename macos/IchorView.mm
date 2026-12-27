@@ -837,7 +837,11 @@ static constexpr NSUInteger maxRows = 512;
     NSMutableCharacterSet *invalid = [NSMutableCharacterSet characterSetWithRange:NSMakeRange(0, 32)];
     [invalid addCharactersInRange:NSMakeRange(127, 33)];
     [invalid removeCharactersInString:@"\t\r\n"];
-    s = [[s componentsSeparatedByCharactersInSet:invalid] componentsJoinedByString:@""];
+    if ([s rangeOfCharacterFromSet:invalid].location != NSNotFound) {
+        s = [[s componentsSeparatedByCharactersInSet:invalid] componentsJoinedByString:@""];
+        // An empty paste must not drop the current selection or scroll position.
+        if (!s.length) return;
+    }
     s = [[s stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
          stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
     if (_port.state.bracketed_paste) {
@@ -876,16 +880,26 @@ static constexpr NSUInteger maxRows = 512;
     }
     return NO;
 }
+- (BOOL)handleEditingKey:(NSEvent *)event {
+    const char key = ichor::editingKey(event);
+    if (!key || !self.window.isKeyWindow || self.window.firstResponder != (self.inputTarget ?: self)
+        || self.hasMarkedText) return NO;
+    switch (key) {
+        case 'a': [self selectAll:nil]; return YES;
+        case 'c': [self copy:nil]; return YES;
+        // The host may accept files and images as well as text.
+        case 'v': [self paste:nil]; return YES;
+    }
+    return NO;
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
-    if (!self.inputTarget && [self handleFindKey:event russian:[NSLocale.preferredLanguages.firstObject hasPrefix:@"ru"]])
+    if (!self.inputTarget && ([self handleEditingKey:event] ||
+        [self handleFindKey:event russian:[NSLocale.preferredLanguages.firstObject hasPrefix:@"ru"]]))
         return YES;
     if (!self.inputTarget && self.window.firstResponder == self &&
         (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
                                 NSEventModifierFlagOption | NSEventModifierFlagShift)) == NSEventModifierFlagCommand) {
         switch (event.keyCode) {
-            case kVK_ANSI_C: [self copy:nil]; return YES;
-            case kVK_ANSI_V: [self paste:nil]; return YES;
-            case kVK_ANSI_A: [self selectAll:nil]; return YES;
             case kVK_ANSI_Q: case kVK_ANSI_W: [self.window performClose:nil]; return YES;
             case kVK_UpArrow: _port.scroll(100000); [self invalidateFrame]; return YES;
             case kVK_DownArrow: [self followOutput]; return YES;

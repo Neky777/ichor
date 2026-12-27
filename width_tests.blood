@@ -299,3 +299,38 @@ test "push_scalar appends and preserves existing bytes" {
     assert got[11] == 0xBD
     assert got[12] == 0x21
 }
+
+test "nonspacing marks include supplementary planes and leave adjacent letters alone" {
+    assert cell_width(0x0816) == 0 && cell_width(0x081A) == 1
+    assert cell_width(0x0897) == 0 && cell_width(0x0C3C) == 0
+    assert cell_width(0x1886) == 0 && cell_width(0x1887) == 1
+    assert cell_width(0x2CEF) == 0 && cell_width(0x2CF2) == 1
+    assert cell_width(0xA9E5) == 0 && cell_width(0xA9E6) == 1
+    assert cell_width(0x1D167) == 0 && cell_width(0x1D169) == 0
+    assert cell_width(0x1D16A) == 1 && cell_width(0x1D17B) == 0
+    assert cell_width(0x1E08F) == 0 && cell_width(0x1E090) == 1
+    assert cell_width(0x1E944) == 0 && cell_width(0x1E94A) == 0
+    assert cell_width(0x1E94B) == 1
+}
+
+priv fn expect_ranges(ranges: [u32], count: u64) needs { std.test.Asserts } {
+    assert ranges.len() % 2 == 0
+    let total: u64 = 0
+    for i in 0..(ranges.len() / 2) {
+        let start = ranges[2 * i]
+        let end = ranges[2 * i + 1]
+        assert start <= end
+        if i > 0 { assert ranges[2 * i - 1] < start }
+        assert in_ranges(start, ranges) && in_ranges(end, ranges)
+        assert !in_ranges(start - 1, ranges) && !in_ranges(end + 1, ranges)
+        total += (end - start).to_u64() + 1
+    }
+    assert total == count
+}
+
+test "Unicode 17 interval tables stay sorted, disjoint and searchable at both ends" {
+    expect_ranges(BMP_MARKS, 987)
+    expect_ranges(SUPPLEMENTARY_MARKS, 726)
+    expect_ranges(EMOJI_BASES, 1393)
+    expect_ranges(TONE_BASES, 134)
+}

@@ -10,16 +10,20 @@ priv fn key_base(cp: u32) -> bool {
     cp == 35 || cp == 42 || (cp >= 48 && cp <= 57)
 }
 
-// Compact emoji heuristic, shared by ZWJ joins and presentation changes.
-// Exclude ordinary text, regional indicators and modifiers as join targets.
+// Unicode 17.0 Emoji, excluding key bases, regional indicators and skin
+// tones. Keep the two Latin-1 symbols and ordinary text off the table path.
 fn pictograph(cp: u32) -> bool {
-    if cp >= 0x1f000 { return cp <= 0x1faff && !regional(cp) && !tone(cp) }
-    return cp == 0xa9 || cp == 0xae || cp == 0x203c || cp == 0x2049
-        || cp == 0x2122 || cp == 0x2139 || (cp >= 0x2194 && cp <= 0x2199)
-        || cp == 0x21a9 || cp == 0x21aa || (cp >= 0x2300 && cp <= 0x23ff)
-        || cp == 0x24c2 || (cp >= 0x25aa && cp <= 0x27bf)
-        || cp == 0x2934 || cp == 0x2935 || (cp >= 0x2b00 && cp <= 0x2bff)
-        || cp == 0x3030 || cp == 0x303d || cp == 0x3297 || cp == 0x3299
+    if cp < 0x203c { return cp == 0xa9 || cp == 0xae }
+    if cp > 0x3299 && cp < 0x1f004 { return false }
+    cp <= 0x1faff && in_ranges(cp, EMOJI_BASES)
+}
+
+// A modifier belongs to the most recent component of a joined emoji.
+// Accept an optional selector, but never absorb a second tone.
+priv fn accepts_tone(cluster: [u32]) -> bool {
+    let i = cluster.len() - 1
+    if i > 0 && (cluster[i] == 0xfe0f || cluster[i] == 0xfe0e) { i -= 1 }
+    in_ranges(cluster[i], TONE_BASES)
 }
 
 priv fn promotes(base: u32, cp: u32, width: u64) -> bool {
@@ -27,9 +31,18 @@ priv fn promotes(base: u32, cp: u32, width: u64) -> bool {
         || (cp == 0x20e3 && key_base(base))
 }
 
-// CJK angle brackets are wide but not emoji, so VS15 must not narrow them.
-priv fn text_selector_base(cp: u32) -> bool {
-    pictograph(cp) && cp != 0x2329 && cp != 0x232a
+// Resolve the same logical width on a late selector and when restoring
+// a one-column row. Completed keycaps and multi-base joins stay wide.
+priv fn cluster_wide(cluster: [u32]) -> bool {
+    let base = cluster[0]
+    let selector: u32 = 0
+    for i in 1..cluster.len() {
+        let cp = cluster[i]
+        if cp == 0xfe0e || cp == 0xfe0f { selector = cp }
+        else if promotes(base, cp, cell_width(cp)) { return true }
+    }
+    if selector != 0 && (key_base(base) || pictograph(base)) { return selector == 0xfe0f }
+    cell_width(base) == 2
 }
 
 // Resolve against the grid, so a feed boundary never finalizes a cluster.
@@ -39,13 +52,13 @@ fn Grid.join_cluster(mut g: Grid, cp: u32, width: u64, modes: Modes, rev: u64) -
     let slot = g.visible(g.cursor.y)
     let x = g.cursor.x
     if !g.cursor.pending { x -= 1 }
-    let wide = x > 0 && g.lines[slot].cell(x).scalar == 0
-    if wide { x -= 1 }
+    let after_pair = x > 0 && g.lines[slot].cell(x).scalar == 0
+    if after_pair { x -= 1 }
     let c = g.lines[slot].cell(x)
     if width != 0 {
         if regional(cp) {
             if !regional(c.scalar) || c.mark != 0 { return false }
-        } else if !pictograph(c.scalar) || (!tone(cp) && c.mark == 0) {
+        } else if (c.mark == 0 && !tone(cp)) || !pictograph(c.scalar) {
             return false
         }
     }
@@ -53,27 +66,28 @@ fn Grid.join_cluster(mut g: Grid, cp: u32, width: u64, modes: Modes, rev: u64) -
     let n = g.lines[slot].cluster(x, mut scalars)
     if n == 0 { return width == 0 }
     if width != 0 && !regional(cp) && !tone(cp) && scalars[n - 1] != 0x200d { return false }
+    if tone(cp) && !accepts_tone(scalars[..n]) { return false }
     if n == 16 { return width == 0 || tone(cp) }
     scalars[n] = cp
-    // VS15 selects text presentation for an emoji base. Shrink only a
-    // freshly written wide cell; joins and free cursor moves keep width.
-    if wide && cp == 0xfe0e && text_selector_base(c.scalar)
-        && (g.cursor.pending || g.cursor.x == x + 2) {
-        let joined = false
-        for i in 1..n {
-            let extra = scalars[i]
-            if extra == 0x200d
-                || (extra != 0xfe0e && extra != 0xfe0f && cell_width(extra) != 0) {
-                joined = true
-            }
+    if after_pair && cp == 0xfe0e && !cluster_wide(scalars[..(n + 1)]) {
+        // Undo the extra column without shifting overwrite-mode content
+        // or leaving a phantom space in the logical line on reflow.
+        let blank = Style { bg: c.style.bg }
+        if g.lines[slot].written == x + 2 {
+            // Reveal the lazy suffix, including its original background.
+            g.lines[slot].written = x + 1
+        } else if modes.insert {
+            g.lines[slot].edit(x + 1, 1, false, blank, rev)
+        } else {
+            g.lines[slot].erase(x + 1, x + 2, blank, rev)
         }
-        if !joined {
-            g.lines[slot].erase(x + 1, x + 2, Style { bg: c.style.bg }, rev)
-            g.cursor.x = x + 1
-            g.cursor.pending = false
-        }
+        g.cursor.x = x + 1
+        g.cursor.pending = false
     }
-    if !wide && promotes(c.scalar, cp, width) && g.cols > 1 {
+    // CUP can put the cursor *on* the continuation. In that case the
+    // preceding base already owns the next cell and must not grow again.
+    if !after_pair && promotes(c.scalar, cp, width) && g.cols > 1
+        && (x + 1 == g.cols || g.lines[slot].cell(x + 1).scalar != 0) {
         let blank = g.blank_style()
         if x + 1 == g.cols && modes.wrap {
             // The narrow base was already emitted. Move it before scrolling
@@ -107,17 +121,50 @@ fn Row.single_wide(row: Row) -> bool {
     if c.mark == 0 { return cell_width(c.scalar) == 2 }
     let scalars: [u32; 16] = [0; 16]
     let n = row.cluster(0, mut scalars)
-    let selector: u32 = 0
-    for i in 1..n {
-        let cp = scalars[i]
-        if cp == 0xfe0e || cp == 0xfe0f { selector = cp }
-        else if cell_width(cp) != 0 { return true }
-    }
-    if selector == 0xfe0e && text_selector_base(c.scalar) { return false }
-    if cell_width(c.scalar) == 2 { return true }
-    for i in 1..n {
-        let cp = scalars[i]
-        if promotes(c.scalar, cp, cell_width(cp)) { return true }
-    }
-    false
+    cluster_wide(scalars[..n])
 }
+
+priv const EMOJI_BASES: [u32; 292] = [
+    0x203c, 0x203c, 0x2049, 0x2049, 0x2122, 0x2122, 0x2139, 0x2139, 0x2194, 0x2199,
+    0x21a9, 0x21aa, 0x231a, 0x231b, 0x2328, 0x2328, 0x23cf, 0x23cf, 0x23e9, 0x23f3,
+    0x23f8, 0x23fa, 0x24c2, 0x24c2, 0x25aa, 0x25ab, 0x25b6, 0x25b6, 0x25c0, 0x25c0,
+    0x25fb, 0x25fe, 0x2600, 0x2604, 0x260e, 0x260e, 0x2611, 0x2611, 0x2614, 0x2615,
+    0x2618, 0x2618, 0x261d, 0x261d, 0x2620, 0x2620, 0x2622, 0x2623, 0x2626, 0x2626,
+    0x262a, 0x262a, 0x262e, 0x262f, 0x2638, 0x263a, 0x2640, 0x2640, 0x2642, 0x2642,
+    0x2648, 0x2653, 0x265f, 0x2660, 0x2663, 0x2663, 0x2665, 0x2666, 0x2668, 0x2668,
+    0x267b, 0x267b, 0x267e, 0x267f, 0x2692, 0x2697, 0x2699, 0x2699, 0x269b, 0x269c,
+    0x26a0, 0x26a1, 0x26a7, 0x26a7, 0x26aa, 0x26ab, 0x26b0, 0x26b1, 0x26bd, 0x26be,
+    0x26c4, 0x26c5, 0x26c8, 0x26c8, 0x26ce, 0x26cf, 0x26d1, 0x26d1, 0x26d3, 0x26d4,
+    0x26e9, 0x26ea, 0x26f0, 0x26f5, 0x26f7, 0x26fa, 0x26fd, 0x26fd, 0x2702, 0x2702,
+    0x2705, 0x2705, 0x2708, 0x270d, 0x270f, 0x270f, 0x2712, 0x2712, 0x2714, 0x2714,
+    0x2716, 0x2716, 0x271d, 0x271d, 0x2721, 0x2721, 0x2728, 0x2728, 0x2733, 0x2734,
+    0x2744, 0x2744, 0x2747, 0x2747, 0x274c, 0x274c, 0x274e, 0x274e, 0x2753, 0x2755,
+    0x2757, 0x2757, 0x2763, 0x2764, 0x2795, 0x2797, 0x27a1, 0x27a1, 0x27b0, 0x27b0,
+    0x27bf, 0x27bf, 0x2934, 0x2935, 0x2b05, 0x2b07, 0x2b1b, 0x2b1c, 0x2b50, 0x2b50,
+    0x2b55, 0x2b55, 0x3030, 0x3030, 0x303d, 0x303d, 0x3297, 0x3297, 0x3299, 0x3299,
+    0x1f004, 0x1f004, 0x1f0cf, 0x1f0cf, 0x1f170, 0x1f171, 0x1f17e, 0x1f17f, 0x1f18e, 0x1f18e,
+    0x1f191, 0x1f19a, 0x1f201, 0x1f202, 0x1f21a, 0x1f21a, 0x1f22f, 0x1f22f, 0x1f232, 0x1f23a,
+    0x1f250, 0x1f251, 0x1f300, 0x1f321, 0x1f324, 0x1f393, 0x1f396, 0x1f397, 0x1f399, 0x1f39b,
+    0x1f39e, 0x1f3f0, 0x1f3f3, 0x1f3f5, 0x1f3f7, 0x1f3fa, 0x1f400, 0x1f4fd, 0x1f4ff, 0x1f53d,
+    0x1f549, 0x1f54e, 0x1f550, 0x1f567, 0x1f56f, 0x1f570, 0x1f573, 0x1f57a, 0x1f587, 0x1f587,
+    0x1f58a, 0x1f58d, 0x1f590, 0x1f590, 0x1f595, 0x1f596, 0x1f5a4, 0x1f5a5, 0x1f5a8, 0x1f5a8,
+    0x1f5b1, 0x1f5b2, 0x1f5bc, 0x1f5bc, 0x1f5c2, 0x1f5c4, 0x1f5d1, 0x1f5d3, 0x1f5dc, 0x1f5de,
+    0x1f5e1, 0x1f5e1, 0x1f5e3, 0x1f5e3, 0x1f5e8, 0x1f5e8, 0x1f5ef, 0x1f5ef, 0x1f5f3, 0x1f5f3,
+    0x1f5fa, 0x1f64f, 0x1f680, 0x1f6c5, 0x1f6cb, 0x1f6d2, 0x1f6d5, 0x1f6d8, 0x1f6dc, 0x1f6e5,
+    0x1f6e9, 0x1f6e9, 0x1f6eb, 0x1f6ec, 0x1f6f0, 0x1f6f0, 0x1f6f3, 0x1f6fc, 0x1f7e0, 0x1f7eb,
+    0x1f7f0, 0x1f7f0, 0x1f90c, 0x1f93a, 0x1f93c, 0x1f945, 0x1f947, 0x1f9ff, 0x1fa70, 0x1fa7c,
+    0x1fa80, 0x1fa8a, 0x1fa8e, 0x1fac6, 0x1fac8, 0x1fac8, 0x1facd, 0x1fadc, 0x1fadf, 0x1faea,
+    0x1faef, 0x1faf8
+]
+
+// Unicode 17.0 Emoji_Modifier_Base.
+priv const TONE_BASES: [u32; 80] = [
+    0x261d, 0x261d, 0x26f9, 0x26f9, 0x270a, 0x270d, 0x1f385, 0x1f385, 0x1f3c2, 0x1f3c4,
+    0x1f3c7, 0x1f3c7, 0x1f3ca, 0x1f3cc, 0x1f442, 0x1f443, 0x1f446, 0x1f450, 0x1f466, 0x1f478,
+    0x1f47c, 0x1f47c, 0x1f481, 0x1f483, 0x1f485, 0x1f487, 0x1f48f, 0x1f48f, 0x1f491, 0x1f491,
+    0x1f4aa, 0x1f4aa, 0x1f574, 0x1f575, 0x1f57a, 0x1f57a, 0x1f590, 0x1f590, 0x1f595, 0x1f596,
+    0x1f645, 0x1f647, 0x1f64b, 0x1f64f, 0x1f6a3, 0x1f6a3, 0x1f6b4, 0x1f6b6, 0x1f6c0, 0x1f6c0,
+    0x1f6cc, 0x1f6cc, 0x1f90c, 0x1f90c, 0x1f90f, 0x1f90f, 0x1f918, 0x1f91f, 0x1f926, 0x1f926,
+    0x1f930, 0x1f939, 0x1f93c, 0x1f93e, 0x1f977, 0x1f977, 0x1f9b5, 0x1f9b6, 0x1f9b8, 0x1f9b9,
+    0x1f9bb, 0x1f9bb, 0x1f9cd, 0x1f9cf, 0x1f9d1, 0x1f9dd, 0x1fac3, 0x1fac5, 0x1faf0, 0x1faf8
+]

@@ -23,12 +23,16 @@ pub struct Terminal {
     priv screen_generation: u64 = 1
     priv history_limit: u64
     priv rev: u64 = 1
+    // One bit per column (MAX_COLS / 64 words). Default stops sit at every
+    // eighth column; column zero is the fallback for backward tabulation.
+    priv tabs: [u64; 16] = [0x0101010101010101; 16]
 }
 
 pub const MAX_COLS: u64 = 1024
 pub const MAX_ROWS: u64 = 512
 pub const MAX_HISTORY: u64 = 100000
 const HISTORY_CELLS: u64 = 2097152
+const TAB_WORDS: u64 = 16
 
 pub fn Terminal.new(cols: u64, rows: u64, history: u64) -> Terminal {
     let width = std.num.clamp(cols, 1, MAX_COLS)
@@ -95,12 +99,160 @@ priv fn Terminal.switch_screen(mut t: Terminal, enter: bool) {
     t.screen_generation = t.rev
 }
 
+// A tab stop at column x, or false when x is outside the bounded table.
+priv fn Terminal.has_tab(t: Terminal, x: u64) -> bool {
+    let word = x >> 6
+    if word >= TAB_WORDS { return false }
+    (t.tabs[word] & (1u64 << (x & 63))) != 0
+}
+
+priv fn Terminal.next_tab(t: Terminal, x: u64) -> u64 {
+    let cols = t.cols()
+    let c = x + 1
+    while c < cols {
+        if t.has_tab(c) { return c }
+        c += 1
+    }
+    cols - 1
+}
+
+priv fn Terminal.prev_tab(t: Terminal, x: u64) -> u64 {
+    if x == 0 { return 0 }
+    let c = x - 1
+    while c > 0 {
+        if t.has_tab(c) { return c }
+        c -= 1
+    }
+    0
+}
+
+priv fn Terminal.set_tab(mut t: Terminal) {
+    let x = t.cursor_x()
+    let word = x >> 6
+    if word < TAB_WORDS { t.tabs[word] = t.tabs[word] | (1u64 << (x & 63)) }
+}
+
+priv fn Terminal.clear_tab(mut t: Terminal, how: u64) {
+    if how == 0 {
+        let x = t.cursor_x()
+        let word = x >> 6
+        if word < TAB_WORDS {
+            t.tabs[word] = t.tabs[word] & (0xffffffffffffffffu64 ^ (1u64 << (x & 63)))
+        }
+    } else if how == 3 {
+        for i in 0..TAB_WORDS { t.tabs[i] = 0 }
+    }
+}
+
+priv fn Terminal.tab_forward(mut t: Terminal, n: u64) {
+    let y = t.cursor_y()
+    let last = t.cols() - 1
+    let target = t.cursor_x()
+    let left = n
+    while left > 0 && target < last {
+        let next = t.next_tab(target)
+        if next == target { break }
+        target = next
+        left -= 1
+    }
+    t.screen.at(target, y)
+}
+
+priv fn Terminal.tab_backward(mut t: Terminal, n: u64) {
+    let y = t.cursor_y()
+    let target = t.cursor_x()
+    let left = n
+    while left > 0 && target > 0 {
+        let prev = t.prev_tab(target)
+        if prev == target { break }
+        target = prev
+        left -= 1
+    }
+    t.screen.at(target, y)
+}
+
+priv fn Terminal.first_param(t: Terminal, fallback: u64) -> u64 {
+    if t.parser.count > 0 && t.parser.params[0] != 0 { t.parser.params[0] } else { fallback }
+}
+
+// Clamp DECSTBM bounds like xterm: an oversized bottom means the last row.
+// Invalid regions are ignored without moving the cursor.
+priv fn Terminal.set_margins(mut t: Terminal) {
+    let rows = t.rows()
+    let top = std.num.min(t.first_param(1), rows)
+    let bottom = std.num.min(
+        if t.parser.count > 1 && t.parser.params[1] != 0 { t.parser.params[1] } else { rows }, rows)
+    if top >= 1 && top < bottom {
+        let bounds: [u64; 2] = [top, bottom]
+        t.screen.command('r', bounds, t.rev)
+    }
+}
+
+// DECSTR: reset modes, pen, margins and home the cursor without clearing
+// the screen, history, tab stops or the alternate screen choice.
+priv fn Terminal.soft_reset(mut t: Terminal) {
+    t.modes = Modes {}
+    t.show_cursor = true
+    t.application_cursor = false
+    t.bracketed = false
+    t.input = 0
+    t.screen.cursor.pen = Style {}
+    t.screen.cursor.origin = false
+    t.screen.cursor.pending = false
+    t.screen.top = 0
+    t.screen.bottom = t.rows() - 1
+    t.screen.at(0, 0)
+}
+
+priv fn Terminal.mode_status(t: Terminal, private: bool, mode: u64) -> u64 {
+    if !private {
+        if mode == 4 { return if t.modes.insert { 1 } else { 2 } }
+        return 0
+    }
+    if mode == 1 { return if t.application_cursor { 1 } else { 2 } }
+    if mode == 6 { return if t.screen.cursor.origin { 1 } else { 2 } }
+    if mode == 7 { return if t.modes.wrap { 1 } else { 2 } }
+    if mode == 25 { return if t.show_cursor { 1 } else { 2 } }
+    if mode == 47 || mode == 1047 || mode == 1049 { return if t.alternate() { 1 } else { 2 } }
+    if mode == 2004 { return if t.bracketed { 1 } else { 2 } }
+    if mode == 1000 { return if (t.input & 1) != 0 { 1 } else { 2 } }
+    if mode == 1002 { return if (t.input & 2) != 0 { 1 } else { 2 } }
+    if mode == 1003 { return if (t.input & 4) != 0 { 1 } else { 2 } }
+    if mode == 1006 { return if (t.input & 8) != 0 { 1 } else { 2 } }
+    if mode == 1004 { return if (t.input & 16) != 0 { 1 } else { 2 } }
+    0
+}
+
+// DECRQM: report set/reset for modes this emulator actually tracks and 0
+// for the rest, so applications do not assume an unsupported feature.
+priv fn Terminal.report_mode(mut t: Terminal) {
+    if t.parser.count > 1 { return }
+    let prefix = t.parser.prefix
+    if prefix != 0 && prefix != '?' { return }
+    let private = prefix == '?'
+    let mode = t.parser.params[0]
+    let status = t.mode_status(private, mode)
+    let out = std.bytes.Bytes.with_capacity(24)
+    out.push_byte(27)
+    out.push_byte('[')
+    if private { out.push_byte('?') }
+    decimal(mut out, mode)
+    out.push_byte(';')
+    decimal(mut out, status)
+    out.push_byte('$')
+    out.push_byte('y')
+    t.replies.send(out)
+}
+
 priv fn Terminal.control(mut t: Terminal, b: u8) {
     let x = t.cursor_x()
     let y = t.cursor_y()
     match b {
         8 => t.screen.at(back(x, 1), y),
-        9 => t.screen.at(8 * (x / 8 + 1), y),
+        9 => {
+            let target = t.next_tab(x)
+            t.screen.at(target, y)
+        }
         10 | 11 | 12 => t.screen.linefeed(t.rev),
         13 => t.screen.at(0, y),
         _ => {}
@@ -117,14 +269,23 @@ priv fn Terminal.escape(mut t: Terminal, b: u8) {
             t.screen.cursor.x = 0
             t.screen.linefeed(t.rev)
         }
+        'H' => t.set_tab(),
         'M' => t.screen.reverse_index(t.rev),
+        'Z' => t.replies.send(b"\x1b[?1;2c"),
         'c' => t.reset(),
         _ => {}
     }
 }
 
 priv fn Terminal.csi(mut t: Terminal, b: u8) {
-    if t.parser.intermediate != 0 { return }
+    if t.parser.intermediate == '$' {
+        if b == 'p' { t.report_mode() }
+        return
+    }
+    if t.parser.intermediate != 0 {
+        if t.parser.intermediate == '!' && t.parser.prefix == 0 && b == 'p' { t.soft_reset() }
+        return
+    }
     if b == 'h' || b == 'l' {
         let enabled = b == 'h'
         let count = t.parser.count
@@ -143,6 +304,10 @@ priv fn Terminal.csi(mut t: Terminal, b: u8) {
                     25 => t.show_cursor = enabled,
                     1 => t.application_cursor = enabled,
                     47 | 1047 | 1049 => t.switch_screen(enabled),
+                    1048 => {
+                        if enabled { t.screen.saved = t.screen.cursor }
+                        else { t.screen.restore_cursor() }
+                    }
                     2004 => t.bracketed = enabled,
                     _ => t.set_input_mode(p, enabled)
                 }
@@ -153,7 +318,13 @@ priv fn Terminal.csi(mut t: Terminal, b: u8) {
     } else if b == 'u' && t.parser.prefix != 0 {
         t.screen.keyboard.update(t.parser.prefix, t.parser.params[..t.parser.count])
     } else if t.parser.prefix == 0 {
-        t.screen.command(b, t.parser.params[..t.parser.count], t.rev)
+        match b {
+            'r' => t.set_margins(),
+            'g' => t.clear_tab(t.first_param(0)),
+            'I' => t.tab_forward(t.first_param(1)),
+            'Z' => t.tab_backward(t.first_param(1)),
+            _ => t.screen.command(b, t.parser.params[..t.parser.count], t.rev)
+        }
     }
 }
 

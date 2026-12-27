@@ -96,6 +96,12 @@ int main() {
         NSMutableData *input=[NSMutableData data];
         v.sendInput = ^(NSData *bytes) { [input appendData:bytes]; };
         assert([v feed:[@"\033[?2004h\033[?1h" dataUsingEncoding:NSUTF8StringEncoding]]);
+        [v selectAll:nil];
+        [v pasteString:@"\033\u009B\177"];
+        assert(v.hasSelection && !input.length);
+        [v pasteString:@"Привет\r\n👩🏽‍💻\rмир\u009B201~"];
+        assert(!v.hasSelection && [input isEqual:[@"\033[200~Привет\n👩🏽‍💻\nмир201~\033[201~" dataUsingEncoding:NSUTF8StringEncoding]]);
+        [input setLength:0];
         [v pasteString:@"x\033[201~\r\n✓"];
         NSEvent *up = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:@"↑" charactersIgnoringModifiers:@"↑" isARepeat:NO keyCode:126];
         [v keyDown:up];

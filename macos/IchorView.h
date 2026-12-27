@@ -25,6 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)feed:(NSData *)data;
 - (BOOL)setColumns:(NSUInteger)columns rows:(NSUInteger)rows;
 - (void)followOutput;
+- (BOOL)handleEditingKey:(NSEvent *)key NS_SWIFT_NAME(handleEditingKey(_:));
 // Offer key equivalents from the host's input responder. The query stays
 // local to this view and is never written to a shared find pasteboard.
 - (BOOL)handleFindKey:(NSEvent *)key russian:(BOOL)russian NS_SWIFT_NAME(handleFindKey(_:russian:));

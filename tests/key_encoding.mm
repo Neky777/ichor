@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #include "KeyEncoding.hpp"
+#include <cassert>
 #include <cstdio>
 #include <string>
 
@@ -93,6 +94,13 @@ int main() {
         expectNil("unicode text", keyBytes(key(0x7F, 0, @"\u4eac", @"\u4eac"), false, 0));
         expectNil("digit text", keyBytes(key(KC_1, 0, @"1", @"1"), false, 0));
         expectNil("cmd letter", keyBytes(key(KC_A, ModCmd, @"a", @"a"), false, 0));
+        assert(ichor::editingKey(key(KC_A, ModCmd, @"ф", @"ф")) == 'a');
+        assert(ichor::editingKey(key(KC_C, ModCmd, @"с", @"с")) == 'c');
+        assert(ichor::editingKey(key(KC_V, ModCmd, @"м", @"м")) == 'v');
+        assert(ichor::editingKey(key(KC_C, ModCtrl, @"с", @"с")) == 0);
+        assert(ichor::editingKey(key(KC_V, ModCmd | ModShift, @"М", @"М")) == 0);
+        assert(ichor::editingKey(key(KC_C, ModCmd, @"j", @"j")) == 0);
+        assert(ichor::editingKey(key(KC_J, ModCmd, @"c", @"c")) == 'c');
         expectNil("cmd left", keyBytes(key(KC_Left, ModCmd, @"", @""), false, 0));
         expectNil("cmd ctrl a", keyBytes(key(KC_A, ModCmd | ModCtrl, @"\x01", @"a"), false, 1));
         expectNil("unknown key", keyBytes(key(0x7F, 0, @"", @""), false, 0));

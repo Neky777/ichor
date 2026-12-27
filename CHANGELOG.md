@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0-dev · NEKYIA Alpha 45 · macOS Preview 2
+
+- Support custom tab stops, forward and backward tabulation, cursor mode 1048, mode queries, DECID and soft reset. Constrain scrolling regions to the grid.
+- Use Unicode 17 combining marks and emoji properties. Keep skin tones with eligible bases and preserve text or emoji width when resizing narrow panes. The per-cell limit remains 16 scalars.
+- Handle copy, paste and select all on Cyrillic and Latin keyboard layouts in the focused macOS view. Preserve host attachment handling. Ignore pastes that contain only discarded control characters.
+- Verify split UTF-8, reflow, terminal replies, keyboard encoding, selection and Metal drawing with `make check test native-test metal-check`. The C interface and local session protocol are unchanged.
+
 ## Standalone macOS Preview 1 · ICHOR 0.8
 
 - Build [ICHOR.app](docs/standalone.md) with `make app`. Open independent shells in native tabs and windows, choose a folder, find text and adjust text size. The app has English and Russian menus.

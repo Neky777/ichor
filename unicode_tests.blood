@@ -95,3 +95,109 @@ test "late promotion preserves style and insert mode, including nowrap marks" {
     t.feed("X")
     assert t.line(0) == Option.Some("❤️abcdX")
 }
+
+test "text symbols cannot steal an emoji column or join across ZWJ" {
+    let seq = "⌘\u{fe0f}✓\u{fe0f}●\u{fe0f}❤\u{200d}⌥\u{1f260}\u{fe0e}x"
+    let data = std.bytes.of_str(seq)
+    for at in 0..=data.len() {
+        let t = Terminal.new(12, 1, 0)
+        t.feed(data[..at])
+        t.feed(data[at..])
+        assert t.line(0) == Option.Some(seq.clone()) && t.cursor_x() == 8
+        assert t.cell(3, 0) == Option.Some(Cell { scalar: 0x2764, mark: 0x200d })
+        assert t.cell(4, 0) == Option.Some(Cell { scalar: 0x2325 })
+        assert t.cell(6, 0) == Option.Some(Cell { scalar: 0 })
+    }
+}
+
+test "skin tones follow the last eligible ZWJ component exactly once" {
+    let seq = "🫱🏻‍🫲🏿✌️🏽❤🏾👍🏻🏽👩‍💻🏿!"
+    let data = std.bytes.of_str(seq)
+    for at in 0..=data.len() {
+        let t = Terminal.new(20, 1, 0)
+        t.feed(data[..at])
+        t.feed(data[at..])
+        assert t.line(0) == Option.Some(seq.clone()) && t.cursor_x() == 16
+        let buf: [u32; 16] = [0; 16]
+        assert t.screen.lines[0].cluster(0, mut buf) == 5 && buf[4] == 0x1f3ff
+        assert t.screen.lines[0].cluster(2, mut buf) == 3 && buf[2] == 0x1f3fd
+        assert t.cell(5, 0) == Option.Some(Cell { scalar: 0x1f3fe })
+        assert t.cell(9, 0) == Option.Some(Cell { scalar: 0x1f3fd })
+        assert t.cell(13, 0) == Option.Some(Cell { scalar: 0x1f3ff })
+    }
+}
+
+test "text selector returns the inserted column without losing the suffix" {
+    let t = Terminal.new(10, 1, 0)
+    t.feed("中á\r\x1b[4h\x1b[31m⌚\x1b[0m")
+    let before = t.revision()
+    t.feed("\u{fe0e}")
+    assert t.changed(0, before) && t.cursor_x() == 1
+    assert t.line(0) == Option.Some("⌚\u{fe0e}中á")
+    assert t.cell(0, 0) == Option.Some(Cell { scalar: 0x231a, mark: 0xfe0e, style: Style { fg: 0x01000001 } })
+    assert t.cell(2, 0) == Option.Some(Cell { scalar: 0 })
+    assert t.cell(3, 0) == Option.Some(Cell { scalar: 97, mark: 0x301 })
+}
+
+test "text presentation reclaims the trailing column before reflow" {
+    let t = Terminal.new(8, 1, 3)
+    t.feed("a⌚\u{fe0e}")
+    assert t.cursor_x() == 2 && t.screen.lines[0].written == 2
+    t.resize(2, 1)
+    assert t.history_len() == 0 && t.screen.cursor.pending
+    assert t.line(0) == Option.Some("a⌚\u{fe0e}")
+    t.feed("!")
+    assert t.history(0) == Option.Some("a⌚\u{fe0e}") && t.line(0) == Option.Some("!")
+}
+
+test "key bases honor the last selector until a keycap completes the pair" {
+    let seq = "1\u{fe0f}\u{fe0e}#\u{fe0f}\u{20e3}\u{fe0e}*\u{20e3}x"
+    let data = std.bytes.of_str(seq)
+    for cols in 1..=8 {
+        let t = Terminal.new(cols, 1, 8)
+        for i in 0..data.len() { t.feed(data[i..(i + 1)]) }
+        t.resize(10, 1)
+        assert t.line(0) == Option.Some(seq.clone()) && t.cursor_x() == 6
+        assert t.cell(1, 0) == Option.Some(Cell { scalar: 35, mark: 0xfe0f })
+        assert t.cell(2, 0) == Option.Some(Cell { scalar: 0 })
+        assert t.cell(4, 0) == Option.Some(Cell { scalar: 0 })
+    }
+}
+
+test "presentation selectors after a cursor move onto a continuation keep the span" {
+    let t = Terminal.new(8, 1, 0)
+    t.feed("⌚xy\x1b[2G\x1b[4h\u{fe0f}")
+    assert t.line(0) == Option.Some("⌚\u{fe0f}xy") && t.cursor_x() == 1
+    assert t.cell(1, 0) == Option.Some(Cell { scalar: 0 })
+    assert t.cell(2, 0) == Option.Some(Cell { scalar: 120 })
+}
+
+test "text selector drops only the extra background cell at the end of a run" {
+    let t = Terminal.new(8, 1, 2)
+    t.feed("\x1b[44m⌚\x1b[0m\u{fe0e}")
+    assert t.cell(0, 0) == Option.Some(Cell { scalar: 0x231a, mark: 0xfe0e, style: Style { bg: 0x01000004 } })
+    assert t.cell(1, 0) == Option.Some(Cell {}) && t.screen.lines[0].written == 1
+    t.resize(1, 1)
+    assert t.history_len() == 0 && t.line(0) == Option.Some("⌚\u{fe0e}")
+}
+
+test "color emoji retain style across byte splits, narrow wraps and reflow" {
+    let seq = "©️1️⃣🏳️‍⚧️👩🏾‍⚕️🙂‍↔️🇯🇵"
+    let data = std.bytes.of_str(seq)
+    let style = Style { fg: 0x02010203, bg: 0x01000004 }
+    for at in 0..=data.len() {
+        let t = Terminal.new(3, 1, 8)
+        t.feed("\x1b[38;2;1;2;3;44m")
+        t.feed(data[..at])
+        t.feed(data[at..])
+        assert t.history_len() == 5 && t.history(1) == Option.Some("1️⃣")
+        t.resize(1, 1)
+        t.resize(14, 1)
+        assert t.history_len() == 0 && t.line(0) == Option.Some(seq.clone())
+        assert t.cursor_x() == 12
+        for i in 0..6 { assert t.cell(i * 2 + 1, 0) == Option.Some(Cell { scalar: 0, style }) }
+        let buf: [u32; 16] = [0; 16]
+        assert t.screen.lines[0].cluster(6, mut buf) == 5 && buf[3] == 0x2695
+        assert t.screen.lines[0].cluster(8, mut buf) == 4 && buf[2] == 0x2194
+    }
+}
