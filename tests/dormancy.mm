@@ -1,6 +1,7 @@
 // Link like tests/input.mm. No PTY or ordered window. Only the visibility
 // signal is simulated; draws and completions use the real Metal device.
 #import "IchorView.h"
+#import <Carbon/Carbon.h>
 #import <MetalKit/MetalKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <cassert>
@@ -24,6 +25,8 @@
 @interface IchorView (Probe)
 - (void)searchFor:(NSString *)query exact:(BOOL)exact;
 - (void)stepFind:(int)delta;
+- (void)tick:(CADisplayLink *)clock;
+- (NSRect)cursorRect;
 @end
 
 static void drain(double seconds) {
@@ -147,6 +150,75 @@ int main() {
         assert(![[view valueForKey:@"dirty"] boolValue] && [[view valueForKey:@"inFlight"] unsignedIntValue] == 1);
         feed(@"y");
         assert([[view valueForKey:@"dirty"] boolValue] && [[view valueForKey:@"inFlight"] unsignedIntValue] == 1);
+
+        // An unordered window may receive no display ticks. Drive them
+        // explicitly, with the real link and Metal completion path.
+        auto dirty = [&] { return [[view valueForKey:@"dirty"] boolValue]; };
+        auto paint = [&] {
+            CADisplayLink *clock = [view valueForKey:@"clock"];
+            assert(dirty() && clock && !clock.paused);
+            [view tick:clock];
+            assert(!dirty() && [[view valueForKey:@"inFlight"] unsignedIntValue]);
+            [view tick:clock];
+            assert(clock.paused);
+            drain(0.04);
+        };
+        paint();
+        CADisplayLink *clock = [view valueForKey:@"clock"];
+        __block NSString *title;
+        __block NSData *reply;
+        view.titleChanged = ^(NSString *text) { title = text; };
+        view.sendInput = ^(NSData *bytes) { reply = bytes; };
+        feed(@"\033]2;quiet\007\033[5n\033[?2004l\033[31m");
+        assert([title isEqual:@"quiet"] && !view.bracketedPaste);
+        assert([reply isEqual:[@"\033[0n" dataUsingEncoding:NSUTF8StringEncoding]]);
+        assert(!dirty() && clock.paused);
+        feed(@"\033[1;1H"); // Visible cursor motion alone wakes.
+        paint();
+        feed(@"\033[?25l");
+        paint();
+        feed(@"\033[2;3H");
+        assert(!dirty() && clock.paused && NSEqualPoints(view.cursorRect.origin, NSMakePoint(18,19)));
+        feed(@"\033[3;1Hstatus");
+        paint();
+        for (int i = 0; i < 100; ++i) feed(@"\033[3;1Hstatus");
+        assert(!dirty() && clock.paused);
+        feed(@"\033[32m\033[3;1Hstatus"); // Only the color changes.
+        paint();
+        feed(@"\033[4;1H👩🏽‍💻");
+        paint();
+        feed(@"\033[4;1H👩🏽‍🚀"); // Same base and first mark.
+        paint();
+        feed(@"\033[?25h");
+        paint();
+        [view selectAll:nil];
+        paint();
+        [view followOutput];
+        paint();
+
+        // A pinned historical page stays still until the ring evicts it.
+        feed(@"\033[36;1H");
+        for (int i = 0; i < 20; ++i) feed(@"row\r\n");
+        paint();
+        [view keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+            modifierFlags:NSEventModifierFlagCommand timestamp:0 windowNumber:0 context:nil
+            characters:@"\uf700" charactersIgnoringModifiers:@"\uf700" isARepeat:NO keyCode:kVK_UpArrow]];
+        paint();
+        const auto pinned = view.historyOffset;
+        assert(pinned >= 36);
+        feed(@"\033[36;1Hnext\r\n");
+        assert(view.historyOffset == pinned + 1 && !dirty() && clock.paused);
+        while (view.historyOffset < 200) {
+            const auto previous = view.historyOffset;
+            feed(@"next\r\n");
+            assert(view.historyOffset == previous + 1 && !dirty());
+        }
+        feed(@"evict\r\n");
+        paint();
+        [view followOutput];
+        paint();
+        assert(view.historyOffset == 0 && !window.visible);
+        puts("PASS: control traffic, idle status, cursor, style, cluster, selection and ring wakeups");
         [view removeFromSuperview];
         puts("PASS: covered handoff, release, parser, history, find, grace, late completion, wake and echo priority");
     }

@@ -77,7 +77,13 @@ fn Row.paint(mut row: Row, style: Style, mark: u32) -> u32 {
     }
     let p = Paint { style, mark }
     let n = row.paints.len()
-    if n > 0 && row.paints[n - 1] == p { return (INDEXED + n.to_u32()) << 21 }
+    // Reuse recent paints globally, not just the previous run. Alternating
+    // indexed backgrounds or attributes then keep only their distinct styles.
+    let scan = if n <= 32 { n } else { 1 }
+    let start = n - scan
+    for i in start..n {
+        if row.paints[i] == p { return (INDEXED + i.to_u32() + 1) << 21 }
+    }
     row.reserve_paint()
     row.paints.push(p)
     (INDEXED + row.paints.len().to_u32()) << 21
@@ -125,6 +131,92 @@ fn Row.cluster(row: Row, x: u64, mut out: [u32]) -> u64 {
     let offset = (code & SCALAR_MASK).to_u64()
     for i in 2..n { out[i] = row.tails[offset + i - 1] }
     n
+}
+
+// Rows entering history are immutable. Keep only paints and cluster tails
+// referenced by the live prefix, deduplicate repeated styles and give both
+// vectors exact storage so sparse lines do not retain old scratch space.
+fn Row.trim_history(mut row: Row) {
+    let paints_len = row.paints.len()
+    if paints_len == 0 {
+        if row.paints.cap() > 0 { row.paints = Vec.new<Paint>() }
+        if row.tails.cap() > 0 { row.tails = Vec.new<u32>() }
+        return
+    }
+    if row.written == 0 {
+        if row.paints.cap() > 0 { row.paints = Vec.new<Paint>() }
+        if row.tails.cap() > 0 { row.tails = Vec.new<u32>() }
+        return
+    }
+    if paints_len == 1 && row.tails.cap() == 0 {
+        if row.paints.cap() > 1 {
+            let p = row.paints[0]
+            let exact = Vec.filled<Paint>(1, p)
+            row.paints = move exact
+        }
+        return
+    }
+    if paints_len <= 32 {
+        let map: [u32; 32] = [0xffffffffu32; 32]
+        row.trim_with(mut map[..paints_len])
+    } else {
+        let map = Vec.filled<u32>(paints_len, 0xffffffffu32)
+        row.trim_with(mut map.view_of_mut())
+    }
+}
+
+priv fn Row.trim_with(mut row: Row, mut map: [u32]) {
+    let old_paints = move row.paints
+    let old_tails = move row.tails
+    let old_cap = old_paints.cap()
+    let count: u64 = 0
+    let tail_count: u64 = 0
+    let identity = true
+    for i in 0..row.written {
+        let tag = row.cells[i] >> 21
+        if tag <= INDEXED { continue }
+        let old = (tag - INDEXED - 1).to_u64()
+        if map[old] != 0xffffffff { continue }
+        map[old] = count.to_u32()
+        if old != count { identity = false }
+        count += 1
+        let p = old_paints[old]
+        if p.mark > SCALAR_MASK { tail_count += (p.mark >> 21).to_u64() }
+    }
+    if identity && count == old_paints.len() && tail_count == old_tails.len()
+        && old_cap == count && old_tails.cap() == old_tails.len() {
+        row.paints = move old_paints
+        row.tails = move old_tails
+        return
+    }
+    let paints = Vec.filled<Paint>(count, Paint { style: Style {}, mark: 0 })
+    let tails = Vec.filled<u32>(tail_count, 0)
+    let tail_at: u64 = 0
+    for old in 0..old_paints.len() {
+        let to = map[old]
+        if to == 0xffffffff { continue }
+        let p = old_paints[old]
+        let q = p
+        if p.mark > SCALAR_MASK {
+            let start = (p.mark & SCALAR_MASK).to_u64()
+            let len = (p.mark >> 21).to_u64()
+            q.mark = (len.to_u32() << 21) | tail_at.to_u32()
+            for j in 0..len { tails[tail_at + j] = old_tails[start + j] }
+            tail_at += len
+        }
+        paints[to.to_u64()] = q
+    }
+    if !identity {
+        for i in 0..row.written {
+            let word = row.cells[i]
+            let tag = word >> 21
+            if tag <= INDEXED { continue }
+            let to = map[(tag - INDEXED - 1).to_u64()]
+            row.cells[i] = (word & SCALAR_MASK) | ((INDEXED + to + 1) << 21)
+        }
+    }
+    row.paints = move paints
+    row.tails = move tails
 }
 
 // Move a cell between independently packed rows. Plain and indexed words

@@ -53,3 +53,115 @@ test "wide characters at a narrow right margin still use pending wrap" {
     narrow.resize(4, 2)
     assert narrow.line(0) == Option.Some("中Я") && narrow.cell(1, 0) == Option.Some(Cell { scalar: 0 })
 }
+
+test "history trim drops erased RGB paint storage and keeps indexed colors" {
+    let t = Terminal.new(40, 2, 4)
+    t.feed("\x1b[31;1mA\x1b[22mB")
+    for i in 0..20 { t.feed("\x1b[38;2;1;2;${std.text.show(i)}mX") }
+    t.feed("\x1b[3G\x1b[K\r\nZ\r\n")
+    let row = t.screen.lines[t.screen.index(0)]
+    assert t.history_len() == 1 && t.history(0) == Option.Some("AB")
+    assert row.written == 2 && row.cells.len() == 2
+    assert row.paints.len() == 1 && row.paints.cap() == 1 && row.tails.len() == 0 && row.tails.cap() == 0
+    assert row.cell(0) == Cell { scalar: 'A', style: Style { fg: 0x01000001, flags: 1 } }
+    assert row.cell(1) == Cell { scalar: 'B', style: Style { fg: 0x01000001 } }
+}
+
+test "history trim compacts cluster tails and preserves them through reflow" {
+    let t = Terminal.new(40, 2, 6)
+    t.feed("\x1b[38;2;9;8;7;44;1m")
+    for i in 0..8 { t.feed("e\u{0301}\u{0327}") }
+    t.feed("\x1b[2G\x1b[K\r\nQ\r\n")
+    let row = t.screen.lines[t.screen.index(0)]
+    let expected = Cell {
+        scalar: 'e', mark: 0x0301, style: Style { fg: 0x02090807, bg: 0x01000004, flags: 1 }
+    }
+    assert t.history_len() == 1 && t.history(0) == Option.Some("e\u{0301}\u{0327}")
+    assert row.written == 1 && row.cells.len() == 2
+    assert row.paints.len() == 1 && row.paints.cap() == 1
+    assert row.tails.len() == 2 && row.tails.cap() == 2 && row.tails[0] == 0x0301 && row.tails[1] == 0x0327
+    assert row.cell(0) == expected
+    t.resize(12, 2)
+    t.resize(40, 2)
+    assert t.history_len() == 1 && t.history(0) == Option.Some("e\u{0301}\u{0327}")
+    assert t.screen.lines[t.screen.index(0)].cell(0) == expected
+}
+
+test "repeated and distinct row paints use compact history storage" {
+    let alt = Terminal.new(40, 2, 4)
+    for i in 0..20 {
+        if i % 2 == 0 { alt.feed("\x1b[38;2;1;2;3mA") }
+        else { alt.feed("\x1b[38;2;4;5;6mB") }
+    }
+    alt.feed("\x1b[0m\r\nZ\r\n")
+    let row = alt.screen.lines[alt.screen.index(0)]
+    assert alt.history(0) == Option.Some("ABABABABABABABABABAB")
+    assert row.paints.len() == 2 && row.paints.cap() == 2 && row.tails.cap() == 0
+    assert row.cell(0) == Cell { scalar: 'A', style: Style { fg: 0x02010203 } }
+    assert row.cell(1) == Cell { scalar: 'B', style: Style { fg: 0x02040506 } }
+    assert row.cell(2) == Cell { scalar: 'A', style: Style { fg: 0x02010203 } }
+
+    let distinct = Terminal.new(40, 2, 4)
+    for i in 1..21 { distinct.feed("\x1b[38;2;${std.text.show(i)};0;0mA") }
+    distinct.feed("\x1b[0m\r\nZ\r\n")
+    let drow = distinct.screen.lines[distinct.screen.index(0)]
+    assert distinct.history(0) == Option.Some("AAAAAAAAAAAAAAAAAAAA")
+    assert drow.paints.len() == 20 && drow.paints.cap() == 20
+    assert drow.cell(0) == Cell { scalar: 'A', style: Style { fg: 0x02010000 } }
+    assert drow.cell(19) == Cell { scalar: 'A', style: Style { fg: 0x02140000 } }
+}
+
+test "blank and cleared lines release history cell and paint storage" {
+    let blank = Terminal.new(40, 2, 4)
+    for i in 0..10 { blank.feed("\r\n") }
+    assert blank.history_len() == 4
+    for i in 0..4 {
+        let row = blank.screen.lines[blank.screen.index(i)]
+        assert blank.history(i) == Option.Some("")
+        assert row.cells.len() == 0 && row.cells.cap() == 0
+        assert row.paints.len() == 0 && row.tails.len() == 0
+    }
+
+    let cleared = Terminal.new(40, 2, 4)
+    for i in 0..5 { cleared.feed("\x1b[38;2;1;2;${std.text.show(i)}mABCDEFGH") }
+    cleared.feed("\x1b[0m\r\x1b[2Kx\r\nY\r\n")
+    let row = cleared.screen.lines[cleared.screen.index(0)]
+    assert cleared.history_len() == 1 && cleared.history(0) == Option.Some("x")
+    assert row.paints.len() == 0 && row.paints.cap() == 0
+    assert row.tails.len() == 0 && row.tails.cap() == 0
+    assert row.cell(0) == Cell { scalar: 'x' }
+}
+
+test "sparse and dense history rings trim after wrapping" {
+    let sparse = Terminal.new(40, 2, 2)
+    for rep in 0..5 {
+        sparse.feed("\x1b[0m\x1b[H")
+        for i in 0..20 { sparse.feed("\x1b[38;2;3;4;${std.text.show(i)}mX") }
+        sparse.feed("\x1b[5G\x1b[K\r\nY\r\n")
+    }
+    assert sparse.history_len() == 2
+    for i in 0..2 {
+        let row = sparse.screen.lines[sparse.screen.index(i)]
+        assert sparse.history(i) == Option.Some("XXXX")
+        assert row.written == 4 && row.cells.len() == 4
+        assert row.paints.len() == 4 && row.paints.cap() == 4 && row.tails.cap() == 0
+        assert row.cell(0) == Cell { scalar: 'X', style: Style { fg: 0x02030400 } }
+        assert row.cell(3) == Cell { scalar: 'X', style: Style { fg: 0x02030403 } }
+    }
+
+    let dense = Terminal.new(24, 2, 2)
+    for rep in 0..5 {
+        dense.feed("\x1b[0m\x1b[H")
+        for i in 1..21 { dense.feed("\x1b[38;2;${std.text.show(i)};0;0mA") }
+        dense.feed("\x1b[0m\r\nY\r\n")
+    }
+    assert dense.history_len() == 2
+    for i in 0..2 {
+        let row = dense.screen.lines[dense.screen.index(i)]
+        assert dense.history(i) == Option.Some("AAAAAAAAAAAAAAAAAAAA")
+        assert row.written == 20 && row.cells.len() == 24
+        assert row.paints.len() == 20 && row.paints.cap() == 20
+        assert row.cell(0) == Cell { scalar: 'A', style: Style { fg: 0x02010000 } }
+        assert row.cell(19) == Cell { scalar: 'A', style: Style { fg: 0x02140000 } }
+    }
+}

@@ -29,8 +29,7 @@ struct Row {
 }
 
 fn Row.blank(cols: u64, style: Style, revision: u64) -> Row {
-    let cells = Vec.with_capacity<u32>(cols)
-    for _ in 0..cols { cells.push(32) }
+    let cells = Vec.filled<u32>(cols, 32)
     Row { cells: move cells, blank_bg: style.bg, blank_end: cols.to_u16(), changed: revision }
 }
 
@@ -218,6 +217,13 @@ fn Grid.copy_row(mut g: Grid, from: u64, to: u64, rev: u64) {
 // use the lazy background. Pass the full buffer on to the new bottom
 // row, and reuse the evicted prefix once the ring wraps.
 priv fn Row.archive_prefix(mut row: Row, move spare: Vec<u32>) -> Vec<u32> {
+    // An empty history row needs no cell storage. Dropping a recycled
+    // buffer here also keeps blank lines from inheriting old capacity.
+    if row.written == 0 {
+        let full = move row.cells
+        row.cells = Vec.new<u32>()
+        return move full
+    }
     let prefix = move spare
     prefix.clear()
     for x in 0..row.written { prefix.push(row.cells[x]) }
@@ -235,9 +241,12 @@ priv fn Grid.archive(mut g: Grid, start: LineStart, rev: u64) {
     g.scrolled = rev
     if g.lines.len() < g.rows + g.limit {
         let top = g.visible(0)
+        if g.lines[top].paints.cap() > 0 || g.lines[top].tails.cap() > 0 {
+            g.lines[top].trim_history()
+        }
         let used = g.lines[top].written
         let blank = if g.cols >= 32 && used * 4 <= g.cols * 3 {
-            let cells = g.lines[top].archive_prefix(Vec.with_capacity<u32>(std.num.max(2, used)))
+            let cells = g.lines[top].archive_prefix(Vec.with_capacity<u32>(if used == 0 { 0 } else { std.num.max(2, used) }))
             Row { cells: move cells, blank_bg: g.cursor.pen.bg, blank_end: g.cols.to_u16(), changed: rev }
         } else { Row.blank(g.cols, g.blank_style(), rev) }
         blank.start = start
@@ -246,9 +255,14 @@ priv fn Grid.archive(mut g: Grid, start: LineStart, rev: u64) {
         let oldest = g.first
         if g.lines[oldest].cells.len() < g.cols {
             let top = g.visible(0)
+            if g.lines[top].paints.cap() > 0 || g.lines[top].tails.cap() > 0 {
+                g.lines[top].trim_history()
+            }
             let spare = std.mem.replace(mut g.lines[oldest].cells, Vec.new<u32>())
             let cells = g.lines[top].archive_prefix(move spare)
             g.lines[oldest].cells = move cells
+        } else if g.lines[g.visible(0)].paints.cap() > 0 || g.lines[g.visible(0)].tails.cap() > 0 {
+            g.lines[g.visible(0)].trim_history()
         }
         g.first = g.index(1)
         g.lines[oldest].clear(g.cursor.pen.bg, start, rev)

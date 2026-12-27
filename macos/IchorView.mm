@@ -267,14 +267,7 @@ static constexpr NSUInteger maxRows = 512;
     _dirty = NO;
     [_canvas draw];
 }
-- (void)invalidateFrame {
-    if (!_canvas || !_port.rows || ![self maySubmitFrame]) return;
-    // The usual case stays on the live screen. Don't start a layer
-    // transaction or touch the scroll indicator for every PTY packet.
-    if (!_port.offset && _rail.hidden) {
-        [self scheduleFrame];
-        return;
-    }
+- (void)updateRail {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _rail.hidden = !_port.offset;
@@ -285,6 +278,10 @@ static constexpr NSUInteger maxRows = 512;
         _rail.frame = CGRectMake(self.bounds.size.width - 4, pos, 3, len);
     }
     [CATransaction commit];
+}
+- (void)invalidateFrame {
+    if (!_canvas || !_port.rows || ![self maySubmitFrame]) return;
+    if (_port.offset || !_rail.hidden) [self updateRail];
     [self scheduleFrame];
 }
 - (BOOL)setColumns:(NSUInteger)cols rows:(NSUInteger)rows {
@@ -450,6 +447,9 @@ static constexpr NSUInteger maxRows = 512;
 
 - (BOOL)feed:(NSData *)data {
     if (!data.length) return YES;
+    const auto oldOffset = _port.offset;
+    const auto oldTop = _port.top();
+    const auto selecting = _port.selecting;
     if (!ichor_feed(_port.handle, (const uint8_t *)data.bytes, data.length) || !_port.sync(_port.cols, _port.rows)) return NO;
     if (_findPanel) [self refreshFind];
     _modes = ichor_input_modes(_port.handle);
@@ -463,8 +463,24 @@ static constexpr NSUInteger maxRows = 512;
     }
     // Pull one draw forward even when the display link is active. The
     // delegate clears coalesced damage or defers to an in-flight completion.
-    if (_echoRevision && [self consumeEchoPriority]) [_canvas draw];
-    else [self invalidateFrame];
+    if (_echoRevision && [self consumeEchoPriority]) {
+        [_canvas draw];
+        return YES;
+    }
+    if (!_canvas || (_primed && _retireTimer)) return YES;
+    if (_primed && !_retries && _port.selecting == selecting && !self.nextPresentation) {
+        if (!oldOffset && !_port.offset) {
+            // A pending tick takes the latest snapshot. Leave layout,
+            // focus, palette and visibility invalidations unconditional.
+            if (_dirty || ![_grid hasLiveChanges]) return YES;
+        } else if (oldOffset >= _port.rows && _port.top() == oldTop && _port.offset >= _port.rows) {
+            // The entire viewport is still in retained history. Live
+            // output can move the scrollbar without changing a pixel of text.
+            if (oldOffset != _port.offset && [self maySubmitFrame]) [self updateRail];
+            return YES;
+        }
+    }
+    [self invalidateFrame];
     return YES;
 }
 

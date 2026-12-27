@@ -19,6 +19,8 @@
 @property(readonly) NSUInteger tileHeight;
 - (instancetype)initWithTerminal:(uint64_t)handle scale:(CGFloat)scale;
 - (BOOL)resizeWidth:(NSUInteger)width height:(NSUInteger)height scale:(CGFloat)scale;
+// Feed-only check against the last live snapshot. Does not consume damage.
+- (BOOL)hasLiveChanges;
 - (id<MTLCommandBuffer>)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
                         completion:(void (^)(BOOL ok))completion;
 @end

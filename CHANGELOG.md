@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0-dev · NEKYIA Alpha 50 · macOS Preview 3
+
+- Grow the Metal glyph atlas on demand, keep smaller tile buffers and reuse common glyphs. Skip redundant frames for changes that leave the visible terminal untouched.
+- Compact archived styles and Unicode cluster tails after redraws. Reuse colors in small palettes and return empty row storage to the viewport.
+- Add an offscreen [renderer benchmark](docs/alpha50.md) and tests for redraw scheduling, atlas growth and retained row contents. Keep the existing native interface and PTY protocol.
+
 ## 0.9.0-dev · NEKYIA Alpha 45 · macOS Preview 2
 
 - Support custom tab stops, forward and backward tabulation, cursor mode 1048, mode queries, DECID and soft reset. Constrain scrolling regions to the grid.

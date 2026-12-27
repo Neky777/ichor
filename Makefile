@@ -74,6 +74,11 @@ metal: build/ichor-metal
 build/ichor-metal: build/libIchorMetal.a macos/InputQueue.hpp $(METAL_SRC)
 	$(CXX) $(METAL_FLAGS) $(METAL_SRC) build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o $@
 
+.PHONY: bench-metal
+bench-metal: metal-library benchmarks/metal_grid.mm
+	$(CXX) $(METAL_FLAGS) -Imacos benchmarks/metal_grid.mm build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o build/metal-grid-bench
+	build/metal-grid-bench
+
 metal-check: build/ichor-metal tests/input.mm tests/key_encoding.mm tests/find.mm tests/find_panel.mm tests/color.mm tests/dormancy.mm
 	$(CXX) $(METAL_FLAGS) -Imacos tests/find.mm build/libichor.a -framework Foundation -o build/find-test
 	build/find-test

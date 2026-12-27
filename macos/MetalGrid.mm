@@ -10,7 +10,7 @@
 static NSString *const shader = @R"metal(
 #include <metal_stdlib>
 using namespace metal;
-struct Tile { uint pos, width, slot, fg, bg, flags; };
+struct Tile { uint pos, fg, bg; ushort slot, flags; };
 struct Varying {
     float4 pos [[position]];
     float2 px;
@@ -23,7 +23,7 @@ vertex Varying grid_quad(uint v [[vertex_id]], uint i [[instance_id]],
                     constant uint4 &size [[buffer(0)]], device const Tile *tiles [[buffer(1)]]) {
     Tile t = tiles[i];
     float2 corner = float2(v & 1, v >> 1);
-    float2 local = corner * float2(size.x * t.width, size.y);
+    float2 local = corner * float2(size.x * (1u + (t.slot >> 13)), size.y);
     float2 origin = float2(t.pos & 65535, t.pos >> 16) * float2(size.xy);
     float2 p = (origin + local) / float2(size.zw);
     Varying o;
@@ -66,7 +66,11 @@ fragment float4 ink(Varying in [[stage_in]], texture2d<float, access::read> atla
 }
 )metal";
 
-struct Tile { uint32_t pos, width, slot, fg, bg, flags; };
+// Bits 0..11 address the glyph, bit 12 selects RGBA, bit 13 spans two cells.
+struct Tile { uint32_t pos, fg, bg; uint16_t slot, flags; };
+static_assert(sizeof(Tile) == 16);
+static constexpr uint32_t maxSlots = 4096;
+static constexpr uint32_t atlasFull = UINT32_MAX;
 
 // Check the actual fallback fonts after Core Text shapes the whole cluster.
 static bool hasColorRun(CTLineRef line) {
@@ -113,9 +117,10 @@ struct TileRow {
     CGSize _cellSize;
     std::unordered_map<uint64_t, uint32_t> _slots;
     std::unordered_map<std::u32string, uint32_t> _clusters;
-    uint32_t _nextMask, _colorStart;
+    struct { uint32_t key, slot; } _recent[256];
+    uint32_t _nextMask, _nextGroup, _capacity;
     std::vector<uint8_t> _bitmap, _dirty;
-    std::vector<ichor_IchorCell> _cells;
+    std::vector<ichor_IchorCell> _cells, _probe;
     ichor_IchorView _view;
     id<MTLBuffer> _buffers[3];
     dispatch_semaphore_t _free;
@@ -150,18 +155,37 @@ struct TileRow {
 
 - (void)resetAtlas {
     ++_epoch;
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
-              width:_tileWidth * 128 height:_tileHeight * 64 mipmapped:NO];
-    desc.usage = MTLTextureUsageShaderRead;
-    desc.storageMode = MTLStorageModeShared;
-    // The command buffer retains old pages until their last draw completes.
-    _atlas = [_device newTextureWithDescriptor:desc];
-    // Masks grow up from slot 1. RGBA glyphs grow down in aligned groups
-    // of four slots, so a bitmap never crosses an atlas row.
-    _nextMask = 1;
-    _colorStart = 4096;
+    _atlas = nil;
+    _capacity = 0;
+    _nextMask = 1; // Slot zero is the empty mask.
+    _nextGroup = 4;
+    memset(_recent, 0, sizeof _recent);
     _slots.clear();
     _clusters.clear();
+}
+
+// Start with four rows. Growth preserves every UV, including those already
+// in the current instance buffer. The GPU only reads these shared textures.
+- (BOOL)allocateAtlas:(uint32_t)slots {
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+              width:_tileWidth * 128 height:_tileHeight * (slots / 64) mipmapped:NO];
+    desc.usage = MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> texture = [_device newTextureWithDescriptor:desc];
+    if (!texture) return NO;
+    if (_atlas) {
+        const NSUInteger pitch = _atlas.width;
+        std::vector<uint8_t> pixels(pitch * _tileHeight);
+        const NSUInteger height = _atlas.height;
+        for (NSUInteger y = 0; y < height; y += _tileHeight) {
+            const auto row = MTLRegionMake2D(0, y, pitch, _tileHeight);
+            [_atlas getBytes:pixels.data() bytesPerRow:pitch fromRegion:row mipmapLevel:0];
+            [texture replaceRegion:row mipmapLevel:0 withBytes:pixels.data() bytesPerRow:pitch];
+        }
+    }
+    _atlas = texture;
+    _capacity = slots;
+    return YES;
 }
 
 - (void)configureFont:(NSFont *)font cellSize:(CGSize)size {
@@ -219,6 +243,7 @@ struct TileRow {
         auto found = _slots.find(key);
         if (found != _slots.end()) return found->second;
     }
+    if (_nextGroup == _capacity) return atlasFull;
     uint32_t slot;
     @autoreleasepool {
         NSString *text = [[NSString alloc] initWithBytes:scalars length:n * sizeof(uint32_t) encoding:NSUTF32LittleEndianStringEncoding];
@@ -258,7 +283,18 @@ struct TileRow {
         CTLineDraw(line, ctx);
         CFRelease(line);
         CGContextRelease(ctx);
-        slot = rgba ? (_colorStart -= 4) : _nextMask++;
+        // A group holds four masks or one RGBA glyph. Keep the partial
+        // mask group across color inserts. No glyph crosses a texture row.
+        if (rgba) {
+            slot = _nextGroup;
+            _nextGroup += 4;
+        } else {
+            if (!(_nextMask % 4)) {
+                _nextMask = _nextGroup;
+                _nextGroup += 4;
+            }
+            slot = _nextMask++;
+        }
         [_atlas replaceRegion:MTLRegionMake2D(slot % 64 * pitch, slot / 64 * _tileHeight, stride, _tileHeight)
                   mipmapLevel:0 withBytes:_bitmap.data() bytesPerRow:stride];
         if (rgba) slot |= 4096u;
@@ -270,9 +306,34 @@ struct TileRow {
 
 - (NSPoint)cursor { return NSMakePoint(_view.cursor_x, _view.cursor_y); }
 
+- (BOOL)hasLiveChanges {
+    if (!_revision) return YES;
+    ichor_IchorView live;
+    if (!ichor_changes(_handle, _revision, &live, _dirty.data(), _dirty.size()) ||
+        live.rows != _rows || live.cols != _columns || live.alternate != _view.alternate ||
+        live.history_rows != _view.history_rows || live.cursor_visible != _view.cursor_visible ||
+        (live.cursor_visible && (live.cursor_x != _view.cursor_x || live.cursor_y != _view.cursor_y))) return YES;
+
+    // IME placement still follows a hidden cursor without a drawable.
+    _view = live;
+    // Control traffic can advance the revision without touching any cells.
+    const auto first = std::find(_dirty.begin(), _dirty.end(), 1);
+    if (first == _dirty.end()) return NO;
+    if (std::find(first + 1, _dirty.end(), 1) != _dirty.end()) return YES;
+
+    // A status line may be rewritten verbatim with the cursor restored.
+    // Bound the comparison to one row. The snapshot only stores the first
+    // mark, so a cluster with a different tail must still reach the GPU.
+    const auto y = uint32_t(first - _dirty.begin());
+    _probe.resize(_columns);
+    if (!ichor_read_row(_handle, live.history_rows + y, _probe.data(), _columns) ||
+        memcmp(_probe.data(), _cells.data() + y * _columns, _columns * sizeof(ichor_IchorCell))) return YES;
+    return std::any_of(_probe.begin(), _probe.end(), [](const auto &c) { return c.mark != 0; });
+}
+
 - (id<MTLCommandBuffer>)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
                         completion:(void (^)(BOOL ok))completion {
-    if (!target || !_atlas || !_columns) return nil;
+    if (!target || !_columns || (!_atlas && ![self allocateAtlas:256])) return nil;
     if (_historyOffset) {
         ichor_IchorStatus status;
         if (!ichor_status(_handle, &status) || _historyOffset > status.history_rows) return nil;
@@ -343,8 +404,28 @@ struct TileRow {
             bool cursor = _view.cursor_visible && y == _view.cursor_y && x <= _view.cursor_x && _view.cursor_x < x + width;
             bool selected = _selection.length && index < NSMaxRange(_selection) && index + width > _selection.location;
             if (!selected && c.scalar == 32 && !c.mark && !c.bg && !(c.flags & 0xac) && !cursor) continue;
-            if (_nextMask + 4 > _colorStart) { flush(); [self resetAtlas]; }
-            uint32_t glyph = [self glyph:c width:width row:_view.history_rows - (uint32_t)_historyOffset + y x:x];
+            // One direct lookup for common scalars. Marked cells require the
+            // entire cluster, even when their first two scalars agree.
+            auto &recent = _recent[c.scalar & 255];
+            const uint32_t key = c.scalar | ((c.flags & 5) << 21) | (width << 24);
+            uint32_t glyph = 0;
+            if (!c.mark && recent.key == key) glyph = recent.slot;
+            else if (c.scalar != 32 || c.mark) {
+                const uint32_t ordinal = _view.history_rows - (uint32_t)_historyOffset + y;
+                glyph = [self glyph:c width:width row:ordinal x:x];
+                if (glyph == atlasFull) {
+                    const auto capacity = std::min(maxSlots, _capacity * 2);
+                    if (_capacity == maxSlots) { flush(); [self resetAtlas]; }
+                    if (![self allocateAtlas:capacity]) {
+                        _revision = 0;
+                        [encoder endEncoding];
+                        dispatch_semaphore_signal(_free);
+                        return nil;
+                    }
+                    glyph = [self glyph:c width:width row:ordinal x:x];
+                }
+                if (!c.mark && glyph) recent = {key, glyph};
+            }
             if (lastFG != c.fg) {
                 lastFG = c.fg;
                 fg = color(c.fg, 0xededee);
@@ -358,7 +439,8 @@ struct TileRow {
                 bg = color(c.bg, 0);
                 if (project) bg = project(c.bg, bg, adjust);
             }
-            tiles[count++] = Tile{x | (y << 16), width, glyph, fg, bg, c.flags | (cursor && !selected ? (_inactiveCursor ? 1024u : 256u) : 0u) | (selected ? 512u : 0u)};
+            const auto flags = c.flags | (selected ? 512u : cursor ? (_inactiveCursor ? 1024u : 256u) : 0u);
+            tiles[count++] = Tile{x | (y << 16), fg, bg, uint16_t(glyph | ((width - 1) << 13)), uint16_t(flags)};
         }
         // A row that straddles atlas pages must be rebuilt next frame.
         row.epoch = cacheable && epoch == _epoch ? epoch : 0;

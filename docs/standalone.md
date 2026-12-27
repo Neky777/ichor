@@ -1,4 +1,4 @@
-# ICHOR for macOS · Preview 2
+# ICHOR for macOS · Preview 3
 
 ICHOR.app is a local terminal built on the ICHOR 0.9 Blood core and the Metal view used by NEKYIA. Each tab opens a new shell. Existing NEKYIA sessions, projects and agent settings stay separate.
 
