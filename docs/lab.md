@@ -77,7 +77,8 @@ make lab
 For the prior version, use a scratch directory and the same compiler. Build its replay binary before adding the 0.2 C bridge and export declaration for the memory comparison.
 
 ```sh
-compiler="$PWD/.work/toolchain/blood"
+compiler="${BLOOD:-$(command -v blood)}"
+"$compiler" --version
 base=$(mktemp -d)
 git archive cd0d0e2 | tar -x -C "$base"
 (cd "$base" && mkdir -p build && sh scripts/build-feed.sh "$compiler" build/before-feed)

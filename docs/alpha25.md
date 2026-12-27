@@ -37,4 +37,4 @@ python3 scripts/check-cli.py
 
 The [synthetic checks](../tests/agent_cli.c) exercise agent-style redraws and edits with deterministic data. The separate CLI smoke check reads real help output for Codex, Claude Code, OpenCode, Grok and Cursor Agent, then types into a real Vim PTY and verifies the first screen row before closing. Neither check exercises authenticated model turns.
 
-The NEKYIA host owns the [end-to-end echo and holder benchmarks](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md#measure-a-build) and the [worker wait protocol](https://github.com/Neky777/nekyia-2.0/blob/main/docs/agents.md#wait-for-a-terminal-event). It uses the existing non-consuming event window. Ordinary ICHOR clients need no new polling loop.
+NEKYIA owns the end-to-end echo and holder benchmarks and the worker wait protocol. It uses the existing non-consuming event window. Ordinary ICHOR clients need no new polling loop.

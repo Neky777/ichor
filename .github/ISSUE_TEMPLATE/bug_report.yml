@@ -1,0 +1,28 @@
+name: Bug report
+description: Report a rendering, session or terminal behavior issue.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please use synthetic data. For sensitive issues, read [the security policy](https://github.com/Neky777/ichor/blob/main/SECURITY.md) before posting.
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: ICHOR commit, OS, CPU, Blood version and interface used.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal reproduction
+      description: Include the grid dimensions and escaped bytes or steps. Omit personal terminal logs.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+      description: What did you see? What should the terminal have displayed or returned?
+    validations:
+      required: true

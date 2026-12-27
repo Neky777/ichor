@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Document a first session with a reproducible Metal capture and a one-row update.
+- Add the Apache 2.0 license for source code, with separate terms for Aion.
+- Include license and attribution files in local macOS app builds before signing.
+
 ## 0.11.0-dev · NEKYIA Alpha 73 · macOS Preview 5
 
 - Give PTY echoes a short low-latency presentation window. Keep ordinary output and scrolling on the display clock. See [behavior and tradeoffs](docs/standalone.md#keyboard-echo-and-scrolling).

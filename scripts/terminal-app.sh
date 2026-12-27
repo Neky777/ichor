@@ -12,6 +12,11 @@ install -m 644 macos/App-Info.plist "$bundle/Contents/Info.plist"
 plutil -lint "$bundle/Contents/Info.plist"
 # The small sizes have their own artwork. Preserve the complete Aion icon set.
 install -m 644 brand/aion/ICHOR-Aion.icns "$bundle/Contents/Resources/ICHOR.icns"
+legal="$bundle/Contents/Resources/Licenses"
+mkdir -p "$legal/notices/blood" "$legal/brand/aion"
+install -m 644 LICENSE NOTICE "$legal/"
+install -m 644 brand/aion/ARTWORK.txt "$legal/brand/aion/"
+install -m 644 notices/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$legal/notices/blood/"
 codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
 target=build/ICHOR.app

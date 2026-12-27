@@ -149,7 +149,9 @@ APP_LINK := build/libIchorMetal.a build/libichor.a $(METAL_LINK)
 .PHONY: app app-check
 app: build/ICHOR.app/Contents/MacOS/ICHOR
 
-build/ICHOR.app/Contents/MacOS/ICHOR: build/ichor-terminal macos/App-Info.plist brand/aion/ICHOR-Aion.icns scripts/terminal-app.sh
+APP_NOTICES := LICENSE NOTICE brand/aion/ARTWORK.txt notices/blood/LICENSE \
+               notices/blood/THIRD-PARTY-NOTICES.md notices/blood/UNICODE-LICENSE.txt
+build/ICHOR.app/Contents/MacOS/ICHOR: build/ichor-terminal macos/App-Info.plist brand/aion/ICHOR-Aion.icns scripts/terminal-app.sh $(APP_NOTICES)
 	bash scripts/terminal-app.sh
 
 build/ichor-terminal: macos/AppMain.mm $(APP_SRC) $(APP_HEADERS) build/libIchorMetal.a

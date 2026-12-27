@@ -24,3 +24,9 @@ Two silver arcs frame a gold four-point star. Use the free-standing mark on dark
 [ICHOR-Aion.icns](ICHOR-Aion.icns) contains 16, 32, 128, 256 and 512 point icons at 1× and 2×. The [packaging script](../../scripts/terminal-app.sh) copies it directly into the app as `Contents/Resources/ICHOR.icns`. Preserve the small-size artwork when updating the icon set.
 
 [Build the Mac app](../../docs/standalone.md) · [Back to ICHOR](../../README.md)
+
+## Use of the artwork
+
+Neky designed Aion for ICHOR. The [artwork terms](ARTWORK.txt) cover distribution in
+ICHOR builds and use in documentation, reviews and presentations. Please use a
+distinct identity for a separate product.

@@ -13,7 +13,7 @@ Keep commands visible to the person. A screen is evidence of what a program disp
 ## Keep the pieces independent
 
 - **Core** — build our own parser, grid, history and change tracking in Blood. Keep windowing, network access and model calls out of this layer. Start with bounded memory and deterministic replay.
-- **Sessions** — NEKYIA can retain its Rust PTY and transport code. A renderer can disconnect without owning the session lifecycle.
+- **Sessions** — The host owns the PTY and the transport. A renderer can disconnect without owning the session lifecycle.
 - **Front ends** — target macOS and Linux. Share the core across a NEKYIA pane, a standalone ICHOR terminal and headless tools. Use platform libraries for fonts and graphics where they help.
 - **Agent access** — expose small, explicit reads. Keep histories local to the owning session. Do not broadcast transcripts or automatically send them to models.
 
@@ -23,4 +23,4 @@ Develop away from the live workspace. Feed the same synthetic streams to competi
 
 Measure input latency under load, resident memory, CPU, frame delivery and idle wakeups separately. Count the cost of background sessions. Record hardware, compiler, build mode and workload alongside each result. High refresh rates and dozens of active shells are goals to validate.
 
-NEKYIA should only switch once compatibility, session recovery and performance justify it. Keep a reversible path while comparing in Terminal Lab. The repository remains private until its owner chooses otherwise.
+NEKYIA Alpha 80 uses ICHOR. Keep a reversible path when comparing engines on the same session. The [standalone app](standalone.md) and [headless replay](session.md) run independently of NEKYIA.

@@ -11,26 +11,34 @@
 
 <p align="center">
   <a href="#try-it">Quick start</a> ·
+  <a href="docs/session.md">Session protocol</a> ·
+  <a href="docs/lab.md#embedding">C API</a> ·
   <a href="docs/standalone.md">macOS app</a> ·
-  <a href="docs/lab.md#embedding">C interface</a> ·
-  <a href="docs/alpha50.md">Benchmarks</a> ·
-  <a href="CHANGELOG.md">Changelog</a>
+  <a href="#design-and-measurements">Benchmarks</a>
 </p>
 
-While you watch a build scroll by, an agent can ask which rows changed since its last read. Both see the same terminal state. The headless core can run without a window.
+<p align="center">Created by <a href="https://github.com/Neky777">Neky</a> for NEKYIA</p>
 
-The **0.11 developer build** includes a headless core, a C library, a Metal renderer and a reusable macOS view. [NEKYIA Alpha 73](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) uses ICHOR for local, worker and Linux-backed panes. Its holders keep the terminal running when you detach. A pane can switch to SwiftTerm on the same live PTY.
+A build rewrites its progress line a hundred times. You see one line change.
+An agent reading the terminal can ask for just that row. ICHOR parses the
+byte stream once and lets each reader track its own revision.
 
-**[ICHOR for macOS · Preview 5](docs/standalone.md)** opens a standalone terminal with native tabs, search and local shells. On Apple silicon with macOS 26 or later, run `make app` and then `open build/ICHOR.app`.
+[![ICHOR renders a three-row terminal. Only row 1 changes from Build 0% to Build 100%, so the reader gets one row back.](docs/session.png)](docs/session.md)
 
 ## Try it
 
-Use [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and Make. Keep the compiler together with its bundled standard library. Put the executable on your path or pass its path to Make as `BLOOD=/path/to/blood`. The build also recognizes a local `.work/toolchain/blood`. There are no third-party terminal libraries or runtime model dependencies.
+Use Make and [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23).
+Keep Blood with its bundled standard library. Put the executable on your
+`PATH` or set `BLOOD` to its absolute path.
 
 ```sh
-make
+git clone https://github.com/Neky777/ichor.git
+cd ichor
 make demo
 ```
+
+The demo builds the CLI and runs two short examples with synthetic input.
+You can try them independently.
 
 Replay a progress line that overwrites itself.
 
@@ -43,6 +51,8 @@ ICHOR
 Build 100%
 Ready
 ```
+
+### Read a changed row
 
 A session client can ask for just the rows changed after a revision. This example uses a fresh instance, where the first nonempty feed advances revision 1 to 2.
 
@@ -61,9 +71,34 @@ The last frame contains just one replacement row.
 {"version":1,"base":2,"revision":3,"cols":24,"rows":3,"cursor_x":10,"cursor_y":1,"cursor_visible":true,"alternate":false,"history_rows":0,"lines":[{"y":1,"text":"Build 100%"}]}
 ```
 
-## Run the graphical preview
+The [protocol guide](docs/session.md) covers full frames, incremental reads,
+styles and history. The illustration above uses this example. Run `make metal`
+and `python3 scripts/session-preview.py` on a supported Mac to render it to `build/session.png`.
 
-On Apple silicon with macOS 26+ and the command line tools, run the following from the repository root.
+## Choose an interface
+
+| Build | Use it for |
+| --- | --- |
+| `make` | Run [the CLI](docs/session.md) headless or feed it a recording. |
+| `make library` | Embed `build/libichor.a` with the generated `build/ichor.h`. See the [C example](tests/native.c). |
+| `make metal` | Try a shell in the [Metal renderer](docs/interaction.md) or capture a PNG. |
+| `make app` | Open a [standalone terminal](docs/standalone.md) with native tabs and search. |
+
+The **0.11 development build** powers local terminals, worker terminals and
+Linux-backed panes in NEKYIA. Hosts own the PTY and session lifetime.
+The headless engine works independently of NEKYIA and the graphical view.
+
+### Run the macOS app
+
+On Apple silicon with macOS 26 or later and the Xcode Command Line Tools,
+build Preview 5 locally.
+
+```sh
+make app
+open build/ICHOR.app
+```
+
+For a single shell in the renderer, use the preview host.
 
 ```sh
 make metal
@@ -74,7 +109,7 @@ This opens a new interactive `$SHELL` on its own PTY. Type `exit` to close it. D
 
 `make lab` renders the archived [0.2 benchmark results](docs/lab.md) through the terminal and Metal to `build/lab.png`. Use `build/ichor-metal --png frame.png < replay.ansi` for your own 120 × 32 frame.
 
-[![The ICHOR Metal renderer displaying the recorded M1 Pro measurements](docs/lab.png)](docs/lab.md)
+[View the archived Terminal Lab capture](docs/lab.png) · [Measurement method](docs/lab.md)
 
 ## What works
 
@@ -86,7 +121,7 @@ This opens a new interactive `$SHELL` on its own PTY. Type `exit` to close it. D
 - Custom tab stops, cursor save and restore, soft reset and mode queries. An unknown mode returns status 0. The parser keeps the same state across fragmented reads.
 - The macOS view routes ⌘A, ⌘C and ⌘V to the focused terminal on Latin and Cyrillic layouts. A host can offer these shortcuts through `handleEditingKey:` and handle attachment paste itself.
 
-Character tables in [width.blood](width.blood) and [unicode.blood](unicode.blood) derive from the [Unicode 17.0 character database](https://www.unicode.org/Public/17.0.0/ucd/) and its emoji properties. See the [Unicode data notice](LICENSE-UNICODE).
+Character tables in [width.blood](width.blood) and [unicode.blood](unicode.blood) derive from the [Unicode 17.0 character database](https://www.unicode.org/Public/17.0.0/ucd/) and its emoji properties. See the [Unicode data notice](notices/blood/UNICODE-LICENSE.txt).
 
 ## Development
 
@@ -126,4 +161,16 @@ Tested on Apple Silicon macOS. The core cross-compiles to static libraries for L
 
 ICHOR supports a VT subset. Width and cluster formation use heuristics with a 16-scalar limit per cell. Metal draws supported color emoji through the system font. Complete Unicode segmentation, full kitty keyboard event reporting and inline image protocols remain open. Shell command hints depend on the program emitting OSC 133. The core treats output as data.
 
-The repository is private. No public license has been issued.
+## Contributing
+
+Start with the [contributor guide](CONTRIBUTING.md), [changelog](CHANGELOG.md)
+and [security policy](SECURITY.md). To try a different compiler on Apple
+silicon, see [TALOS and ICHOR](https://github.com/Neky777/talos/blob/main/ICHOR.md).
+All commands above use the standard Blood toolchain.
+
+## License
+
+Copyright 2026 [Neky](https://github.com/Neky777). ICHOR source code is
+available under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and
+[third-party terms](THIRD_PARTY.md). The [Aion artwork](brand/aion/ARTWORK.txt)
+has separate terms.

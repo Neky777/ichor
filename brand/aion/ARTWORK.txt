@@ -1,0 +1,13 @@
+Aion artwork for ICHOR
+Copyright 2026 Neky (https://github.com/Neky777)
+
+The artwork in brand/aion is separate from the Apache-licensed source code.
+
+You may display the unmodified artwork when referring to ICHOR in documentation,
+reviews, articles and presentations. You may reproduce and distribute it as part
+of ICHOR and builds derived from ICHOR, with this notice. Identify modified
+builds clearly so people can tell which project produced them.
+
+This permission does not cover using the artwork as the identity of a different
+product or suggesting that Neky or NEKYIA endorses another project. All other
+rights in the artwork are reserved.

@@ -1,0 +1,17 @@
+name: Feature request
+description: Propose a terminal capability or integration.
+body:
+  - type: textarea
+    id: use_case
+    attributes:
+      label: What are you trying to do?
+      description: Describe the terminal workflow and where it falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How would we know it works?
+      description: A short synthetic transcript or expected frame is helpful.
+    validations:
+      required: true

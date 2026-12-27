@@ -1,6 +1,6 @@
 # ICHOR 0.4 · NEKYIA Alpha 17
 
-Two consumers use the core. A visible pane can draw and answer device queries. A holder keeps the screen current when the pane is closed, produces a recovery image on attachment and answers explicit requests for agent-readable rows. Only the attached renderer sends replies. [NEKYIA integration](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) covers the host protocol.
+Two consumers use the core. A visible pane can draw and answer device queries. A holder keeps the screen current when the pane is closed, produces a recovery image on attachment and answers explicit requests for agent-readable rows. Only the attached renderer sends replies. See [the ICHOR session protocol](session.md) for the public request format.
 
 ## Lines and keyboard input
 

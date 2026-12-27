@@ -15,7 +15,7 @@ make app
 open build/ICHOR.app
 ```
 
-The build copies the original [Aion icon set](../brand/aion/README.md) into the bundle, signs the app ad hoc and verifies the signature. The preview stays in the build directory. It has no installer, notarization or automatic updates. The existing `make metal` target still builds the single-pane lab.
+The build copies the original [Aion icon set](../brand/aion/README.md) and [license notices](../THIRD_PARTY.md) into the bundle, signs the app ad hoc and verifies the signature. The preview stays in the build directory. It has no installer, notarization or automatic updates. The existing `make metal` target still builds the single-pane lab.
 
 ## Work in a terminal
 

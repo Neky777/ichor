@@ -60,7 +60,8 @@ To retain samples and include an earlier ICHOR executable, supply a binary of th
 make build/ichor build/ichor-feed
 cargo build --release --locked --target-dir benchmarks/vt100/target --manifest-path benchmarks/vt100/Cargo.toml
 ref=benchmarks/vt100/target/release/ichor-vt100-reference
-compiler="$PWD/.work/toolchain/blood"
+compiler="${BLOOD:-$(command -v blood)}"
+"$compiler" --version
 base=$(mktemp -d)
 git archive 317ea32 | tar -x -C "$base"
 mkdir -p "$base/benchmarks"
