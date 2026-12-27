@@ -60,6 +60,8 @@ After eight warmup frames, 120 frames at 2160 × 1216 pixels took **0.529 ms p50
 3. Give each reader a separate view, a row-major array of at least `cols × rows` cells and a dirty array of at least `rows` bytes. Keep all buffers disjoint. Supply revision zero to `ichor_snapshot` on first use and after replacing buffers. Save the returned revision. Subsequent calls leave unchanged rows in place and set one dirty byte per row. Cursor metadata can change without a dirty row.
 4. Destroy the handle with `ichor_destroy` and leave the runtime with `blood_thread_leave()`. Clients own their arrays throughout.
 
+The additive [viewport reader](viewport.md#reader-contract) in 0.12 also supports history and overlapping rows. It stores cells in a ring. Keep using `ichor_snapshot` if you require contiguous screen order.
+
 ## Reproduction
 
 Use the [root build instructions](../README.md) and follow the adapter instructions for [Ghostty](../benchmarks/ghostty), [Alacritty](../benchmarks/alacritty) and [kitty](../benchmarks/kitty). From the repository root on macOS, run the relevant targets.

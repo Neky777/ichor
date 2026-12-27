@@ -203,6 +203,7 @@ pub fn Terminal.resize(mut t: Terminal, cols: u64, rows: u64) {
     let height = std.num.clamp(rows, 1, MAX_ROWS)
     if width == t.cols() && height == t.rows() { return }
     t.rev += 1
+    t.last_resize = t.rev
     let limit = std.num.min(t.history_limit, HISTORY_CELLS / width)
     if t.primary is .Some(g) {
         let grid = g

@@ -21,6 +21,7 @@ pub struct Terminal {
     priv bracketed: bool = false
     priv application_cursor: bool = false
     priv screen_generation: u64 = 1
+    priv last_resize: u64 = 1
     priv history_limit: u64
     priv rev: u64 = 1
     // One bit per column (MAX_COLS / 64 words). Default stops sit at every

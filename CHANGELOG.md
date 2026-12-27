@@ -7,6 +7,14 @@
 - Add the Apache 2.0 license for source code, with separate terms for Aion.
 - Include license and attribution files in local macOS app builds before signing.
 
+## 0.12.0-dev · macOS Preview 6
+
+- Recycle displaced rows when logs scroll between fixed margins. Shift only occupied cells on short insertions and deletions. Fix a deletion that dropped a character after a wide glyph.
+- Borrow each row's cell buffer once when writing text. Leave incomplete UTF-8 and control bytes for the streaming parser.
+- Add a [reader-owned viewport ring](docs/viewport.md) to the C API. Existing snapshots retain their contiguous layout. Metal reuses tiles across live and history scrolling, including after history fills.
+- Skip redundant one- and two-line status repaints when all visible cells still match. Preserve full checks for complex clusters. A failed submission forces a fresh snapshot.
+- Check independent readers, row edits against an eager model and incremental Metal frames against full redraws. Add opt-in regional scroll and line editing workloads.
+
 ## 0.11.0-dev · NEKYIA Alpha 73 · macOS Preview 5
 
 - Give PTY echoes a short low-latency presentation window. Keep ordinary output and scrolling on the display clock. See [behavior and tradeoffs](docs/standalone.md#keyboard-echo-and-scrolling).

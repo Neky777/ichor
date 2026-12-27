@@ -79,7 +79,7 @@ bench-metal: metal-library benchmarks/metal_grid.mm
 	$(CXX) $(METAL_FLAGS) -Imacos benchmarks/metal_grid.mm build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o build/metal-grid-bench
 	build/metal-grid-bench
 
-metal-check: build/ichor-metal tests/input.mm tests/key_encoding.mm tests/find.mm tests/find_panel.mm tests/color.mm tests/dormancy.mm
+metal-check: build/ichor-metal tests/input.mm tests/key_encoding.mm tests/find.mm tests/find_panel.mm tests/color.mm tests/dormancy.mm tests/scroll_pixels.mm
 	$(CXX) $(METAL_FLAGS) -Imacos tests/find.mm build/libichor.a -framework Foundation -o build/find-test
 	build/find-test
 	$(CXX) $(METAL_FLAGS) -Imacos tests/find_panel.mm $(METAL_LINK) -o build/find-panel-test
@@ -93,11 +93,17 @@ metal-check: build/ichor-metal tests/input.mm tests/key_encoding.mm tests/find.m
 	build/dormancy-test
 	$(CXX) $(METAL_FLAGS) -Imacos tests/color.mm build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o build/color-test
 	build/color-test
+	$(CXX) $(METAL_FLAGS) -Imacos tests/scroll_pixels.mm build/libIchorMetal.a build/libichor.a $(METAL_LINK) -o build/scroll-pixels-test
+	build/scroll-pixels-test
 
 .PHONY: native-test
-native-test: build/libichor.a tests/native.c tests/agent_cli.c tests/viewport.cpp macos/Viewport.hpp macos/InputQueue.hpp
+native-test: build/libichor.a tests/native.c tests/agent_cli.c tests/viewport_ring.c tests/row_edits.c tests/viewport.cpp macos/Viewport.hpp macos/InputQueue.hpp
 	$(CC) -O2 -Wall -Wextra -Ibuild tests/native.c build/libichor.a -o build/native-test
 	build/native-test
+	$(CC) -std=c11 -O2 -Wall -Wextra -Ibuild tests/viewport_ring.c build/libichor.a -o build/viewport-ring-test
+	build/viewport-ring-test
+	$(CC) -std=c11 -O2 -Wall -Wextra -Ibuild tests/row_edits.c build/libichor.a -o build/row-edits-test
+	build/row-edits-test
 	$(CC) -O2 -Wall -Wextra -Ibuild tests/agent_cli.c build/libichor.a -o build/agent_cli-test
 	build/agent_cli-test
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -Ibuild -Imacos tests/viewport.cpp build/libichor.a -o build/viewport-test

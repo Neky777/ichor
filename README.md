@@ -25,7 +25,7 @@ byte stream once and lets each reader track its own revision.
 
 [![Time to process 100,000 synthetic agent updates in memory on Apple M1 Pro. ICHOR 31.6 ms, libghostty-vt 46.1 ms, alacritty_terminal 78.6 ms and kitty Screen 95.1 ms.](docs/agent-replay.svg)](docs/replay.md)
 
-ICHOR processed **100,000 synthetic agent updates in 31.6 ms** with Blood
+ICHOR 0.11 processed **100,000 synthetic agent updates in 31.6 ms** with Blood
 release defaults. This measures terminal parsing and screen updates in
 memory. Input latency and GPU rendering are outside the timer.
 
@@ -94,14 +94,14 @@ and `python3 scripts/session-preview.py` on a supported Mac to render it to `bui
 | `make metal` | Try a shell in the [Metal renderer](docs/interaction.md) or capture a PNG. |
 | `make app` | Open a [standalone terminal](docs/standalone.md) with native tabs and search. |
 
-The **0.11 development build** powers local terminals, worker terminals and
+The **0.12 development build** powers local terminals, worker terminals and
 Linux-backed panes in NEKYIA. Hosts own the PTY and session lifetime.
 The headless engine works independently of NEKYIA and the graphical view.
 
 ### Run the macOS app
 
 On Apple silicon with macOS 26 or later and the Xcode Command Line Tools,
-build Preview 5 locally.
+build Preview 6 locally.
 
 ```sh
 make app
@@ -161,6 +161,7 @@ Run `make compare` for a side-by-side comparison with vt100 0.18.1. This optiona
 
 ## Design and measurements
 
+- [0.12 Scrolling, editing and incremental Metal frames](docs/viewport.md)
 - [Design principles](docs/direction.md) · [Parser ownership](docs/ownership.md) · [Session protocol](docs/session.md) · [Aion artwork](brand/aion/README.md)
 - [0.11 Terminal replay](docs/replay.md) · [0.11 Keyboard echo and scrolling](docs/standalone.md#keyboard-echo-and-scrolling) · [0.10 Rendering and history](docs/alpha50.md) · [0.8 Agent replay, echo and resizing](docs/alpha35.md) · [0.6 Memory, input and color](docs/alpha25.md) · [0.5 Display, search and worker reads](docs/alpha21.md)
 - [0.4 Interaction](docs/alpha17.md) · [0.3 Interaction](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 Baseline](docs/performance.md)

@@ -93,12 +93,70 @@ pub fn snapshot(handle: u64, since: u64, mut view: IchorView, mut cells: [IchorC
             dirty[y] = 0
             if !t.changed(y, since) { continue }
             dirty[y] = 1
-            for x in 0..t.cols() {
-                let .Some(c) = t.cell(x, y) else { continue }
-                cells[y * t.cols() + x] = native_cell(c)
-            }
+            let slot = t.screen.visible(y)
+            let base = y * t.cols()
+            for x in 0..t.cols() { cells[base + x] = native_cell(t.screen.lines[slot].cell(x)) }
         }
         rev = t.revision()
+    }
+    std.hot.box_put(handle, move t)
+    rev
+}
+
+// Zero-initialize once per reader. The record and cell storage belong
+// together, on one handle. The damage mask always uses logical row order.
+@repr(C) @derive(Copy)
+pub struct IchorViewport {
+    revision: u64
+    archived: u64
+    offset: u32
+    top: u32
+}
+
+// A full-screen scroll advances the archive counter, even when the history
+// ring is full. Keep rows that overlap the previous viewport in their old
+// slots. A row outside that overlap must be read even if it is old history.
+@export("ichor_viewport_snapshot")
+pub fn viewport_snapshot(handle: u64, offset: u32, mut state: IchorViewport, mut view: IchorView,
+                         mut cells: [IchorCell], mut dirty: [u8]) -> u64 {
+    let .Claimed(t) = std.hot.try_box_claim<Terminal>(handle) else { return 0 }
+    let rev: u64 = 0
+    let rows = t.rows()
+    let cols = t.cols()
+    let back = offset.to_u64()
+    if back <= t.history_len() && cells.len() >= cols * rows && dirty.len() >= rows {
+        let since = state.revision
+        let top: u64 = 0
+        let first: u64 = 0
+        let end: u64 = 0
+        if since >= t.screen_generation && since >= t.last_resize && since <= t.revision()
+            && state.top.to_u64() < rows && state.offset.to_u64() <= MAX_HISTORY
+            && state.archived <= t.screen.archived && t.screen.archived - state.archived < rows + back {
+            let advance = t.screen.archived - state.archived + state.offset.to_u64()
+            if advance >= back && advance - back < rows {
+                let n = advance - back
+                top = (state.top.to_u64() + n) % rows
+                end = rows - n
+            } else if advance < back && back - advance < rows {
+                first = back - advance
+                top = (state.top.to_u64() + rows - first) % rows
+                end = rows
+            }
+        }
+        view = native_view(t.screen, t.cursor_visible() && back == 0, t.alternate())
+        let start = t.history_len() - back
+        for y in 0..rows {
+            let slot = t.screen.index(start + y)
+            if y >= first && y < end && t.screen.lines[slot].changed <= since {
+                dirty[y] = 0
+                continue
+            }
+            dirty[y] = 1
+            let base = ((top + y) % rows) * cols
+            for x in 0..cols { cells[base + x] = native_cell(t.screen.lines[slot].cell(x)) }
+        }
+        rev = t.revision()
+        state = IchorViewport { revision: rev, archived: t.screen.archived, offset, top: top.to_u32() }
     }
     std.hot.box_put(handle, move t)
     rev

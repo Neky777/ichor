@@ -81,6 +81,31 @@ test "partial scroll margins preserve outer rows and history" {
     assert t.line(1) == Option.Some("") && t.line(2) == Option.Some("222")
 }
 
+test "multi-line region shifts rotate colors, clusters and damage across a wrapped ring" {
+    let t = Terminal.new(32, 7, 2)
+    // Rotate the physical storage first. Visible rows no longer start at slot 0.
+    t.feed("A\r\nB\r\nC\r\nD\r\nE\r\nHEAD\r\n1\r\n2\r\n\x1b[32mZ👩🏽‍💻\x1b[0m\r\n4\r\n5\r\n> draft")
+    t.feed("\x1b[2;6r")
+    let before = t.revision()
+    t.feed("\x1b[44m\x1b[2S")
+    assert t.line(0) == Option.Some("HEAD") && t.line(6) == Option.Some("> draft")
+    assert t.line(1) == Option.Some("Z👩🏽‍💻") && t.line(2) == Option.Some("4")
+    assert t.line(3) == Option.Some("5")
+    assert t.cell(0, 1) == Option.Some(Cell { scalar: 'Z', style: Style { fg: 0x01000002 } })
+    assert t.cell(31, 4) == Option.Some(Cell { style: Style { bg: 0x01000004 } })
+    assert !t.changed(0, before) && !t.changed(6, before)
+    for y in 1..6 { assert t.changed(y, before) }
+    let middle = t.revision()
+    t.feed("\x1b[0m\x1b[2T")
+    assert t.line(1) == Option.Some("") && t.cell(0, 2) == Option.Some(Cell {})
+    assert t.line(3) == Option.Some("Z👩🏽‍💻") && t.line(5) == Option.Some("5")
+    assert t.history(0) == Option.Some("D") && t.history(1) == Option.Some("E")
+    for y in 1..6 { assert t.changed(y, middle) }
+    t.feed("\x1b[99S")
+    for y in 1..6 { assert t.line(y) == Option.Some("") }
+    assert t.line(0) == Option.Some("HEAD") && t.line(6) == Option.Some("> draft")
+}
+
 test "insert delete erase and terminal reset" {
     let t = Terminal.new(10, 2, 2)
     t.feed("abcdef\r\x1b[2C\x1b[2@XY")
@@ -91,6 +116,28 @@ test "insert delete erase and terminal reset" {
     assert t.cursor_x() == 9 && t.cursor_y() == 1
     t.feed("\x1bc")
     assert t.line(0) == Option.Some("") && t.cursor_x() == 0 && t.cursor_y() == 0
+}
+
+test "delete never reinterprets an old continuation as part of the shifted line" {
+    let t = Terminal.new(6, 2, 0)
+    t.feed("abc京Z\r\x1b[2P")
+    assert t.line(0) == Option.Some("c京Z")
+    t.feed("\r\nabc京Z\r\x1b[41m\x1b[2P")
+    assert t.line(1) == Option.Some("c京Z")
+    assert t.cell(4, 1) == Option.Some(Cell { style: Style { bg: 0x01000001 } })
+    assert t.cell(5, 1) == Option.Some(Cell { style: Style { bg: 0x01000001 } })
+}
+
+test "insert and delete preserve short rows and untouched lazy backgrounds" {
+    let t = Terminal.new(80, 2, 0)
+    t.feed("abc\x1b[15G\x1b[24@\x1b[12P")
+    assert t.line(0) == Option.Some("abc")
+    t.feed("\r\x1b[2@\x1b[2G\x1b[P")
+    assert t.line(0) == Option.Some(" abc")
+    t.feed("\x1b[71G\x1b[42m\x1b[4@\x1b[0m\x1b[3P")
+    assert t.cell(70, 0) == Option.Some(Cell { style: Style { bg: 0x01000002 } })
+    assert t.cell(71, 0) == Option.Some(Cell {})
+    assert t.cell(79, 0) == Option.Some(Cell {})
 }
 
 test "unfinished UTF-8 input is retained across feeds and closed once at EOF" {

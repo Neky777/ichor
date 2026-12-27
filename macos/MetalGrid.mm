@@ -103,11 +103,13 @@ static uint32_t color(uint32_t c, uint32_t fallback) {
 struct TileRow {
     std::vector<Tile> tiles;
     uint64_t epoch = 0;
+    uint32_t y = 0;
     int cursor = -1;
 };
 
 @implementation MetalGrid {
-    uint64_t _handle, _revision, _epoch;
+    uint64_t _handle, _epoch;
+    ichor_IchorViewport _viewport;
     std::vector<TileRow> _cache;
     CGFloat _scale;
     id<MTLCommandQueue> _queue;
@@ -222,7 +224,7 @@ struct TileRow {
     _dirty.resize(rows);
     _cache.resize(rows);
     ++_epoch;
-    _revision = 0;
+    _viewport = {};
     return YES;
 }
 
@@ -307,48 +309,50 @@ struct TileRow {
 - (NSPoint)cursor { return NSMakePoint(_view.cursor_x, _view.cursor_y); }
 
 - (BOOL)hasLiveChanges {
-    if (!_revision) return YES;
+    if (!_viewport.revision || _viewport.offset || _historyOffset) return YES;
     ichor_IchorView live;
-    if (!ichor_changes(_handle, _revision, &live, _dirty.data(), _dirty.size()) ||
-        live.rows != _rows || live.cols != _columns || live.alternate != _view.alternate ||
+    const auto revision = ichor_changes(_handle, _viewport.revision, &live, _dirty.data(), _dirty.size());
+    if (!revision || live.rows != _rows || live.cols != _columns || live.alternate != _view.alternate ||
         live.history_rows != _view.history_rows || live.cursor_visible != _view.cursor_visible ||
         (live.cursor_visible && (live.cursor_x != _view.cursor_x || live.cursor_y != _view.cursor_y))) return YES;
 
-    // IME placement still follows a hidden cursor without a drawable.
-    _view = live;
-    // Control traffic can advance the revision without touching any cells.
-    const auto first = std::find(_dirty.begin(), _dirty.end(), 1);
-    if (first == _dirty.end()) return NO;
-    if (std::find(first + 1, _dirty.end(), 1) != _dirty.end()) return YES;
-
-    // A status line may be rewritten verbatim with the cursor restored.
-    // Bound the comparison to one row. The snapshot only stores the first
-    // mark, so a cluster with a different tail must still reach the GPU.
-    const auto y = uint32_t(first - _dirty.begin());
-    _probe.resize(_columns);
-    if (!ichor_read_row(_handle, live.history_rows + y, _probe.data(), _columns) ||
-        memcmp(_probe.data(), _cells.data() + y * _columns, _columns * sizeof(ichor_IchorCell))) return YES;
-    return std::any_of(_probe.begin(), _probe.end(), [](const auto &c) { return c.mark != 0; });
+    // Reject larger repaints before reading any rows. A full mask can also
+    // mean a scroll or buffer switch, even on a one- or two-row grid.
+    constexpr unsigned maxProbeRows = 2;
+    uint32_t rows[maxProbeRows];
+    unsigned count = 0;
+    for (uint32_t y = 0; y < _rows; ++y) {
+        if (!_dirty[y]) continue;
+        if (count == maxProbeRows) return YES;
+        rows[count++] = y;
+    }
+    if (count == _rows) return YES;
+    if (count) _probe.resize(_columns);
+    // Start at the last status line, where the changing counter usually is.
+    while (count) {
+        const auto y = rows[--count];
+        const auto slot = (_viewport.top + y) % _rows;
+        if (ichor_read_row(_handle, live.history_rows + y, _probe.data(), _columns) != revision ||
+            memcmp(_probe.data(), _cells.data() + slot * _columns, _columns * sizeof(ichor_IchorCell))) return YES;
+        // The native cell exposes only the first mark of a cluster.
+        if (std::any_of(_probe.begin(), _probe.end(), [](const auto &c) { return c.mark != 0; })) return YES;
+    }
+    // Only this reader advances. Its snapshot is still exact at this revision.
+    _view = live; // IME placement still follows a hidden cursor.
+    _viewport.revision = revision;
+    return NO;
 }
 
 - (id<MTLCommandBuffer>)render:(id<MTLTexture>)target drawable:(id<CAMetalDrawable>)drawable
                         completion:(void (^)(BOOL ok))completion {
     if (!target || !_columns || (!_atlas && ![self allocateAtlas:256])) return nil;
-    if (_historyOffset) {
-        ichor_IchorStatus status;
-        if (!ichor_status(_handle, &status) || _historyOffset > status.history_rows) return nil;
-        _revision = 0; // returning to live must replace every historical cell
-        _view.history_rows = status.history_rows;
-        _view.cursor_visible = 0;
-        for (unsigned y = 0; y < _rows; ++y) {
-            if (!ichor_read_row(_handle, status.history_rows - (uint32_t)_historyOffset + y,
-                                _cells.data() + y * _columns, _columns)) return nil;
-        }
-    } else {
-        _revision = ichor_snapshot(_handle, _revision, &_view, _cells.data(), _cells.size(),
-                                   _dirty.data(), _dirty.size());
-        if (!_revision || _view.cols != _columns || _view.rows != _rows) return nil;
-    }
+    if (_historyOffset > UINT32_MAX) return nil;
+    auto next = _viewport;
+    if (!ichor_viewport_snapshot(_handle, uint32_t(_historyOffset), &next, &_view, _cells.data(),
+                                 _cells.size(), _dirty.data(), _dirty.size())) return nil;
+    // A failed submission must never leave new cells paired with old tiles.
+    _viewport = {};
+    if (_view.cols != _columns || _view.rows != _rows) return nil;
     id<MTLCommandBuffer> cb = [_queue commandBuffer];
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = target;
@@ -358,11 +362,18 @@ struct TileRow {
     id<MTLRenderCommandEncoder> encoder = [cb renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return nil;
     dispatch_semaphore_wait(_free, DISPATCH_TIME_FOREVER);
-    unsigned n = _next++ % 3;
+    // Only a committed frame owns a slot. A failed attempt must retry the
+    // same slot while the other two may still be in flight.
+    const unsigned n = _next;
+    auto abortFrame = [&]() -> id<MTLCommandBuffer> {
+        [encoder endEncoding];
+        dispatch_semaphore_signal(_free);
+        return nil;
+    };
     NSUInteger length = _cells.size() * sizeof(Tile);
     if (_buffers[n].length < length) _buffers[n] = [_device newBufferWithLength:length options:MTLResourceStorageModeShared];
     id<MTLBuffer> buffer = _buffers[n];
-    if (!buffer) { [encoder endEncoding]; dispatch_semaphore_signal(_free); return nil; }
+    if (!buffer) return abortFrame();
     Tile *tiles = static_cast<Tile *>(buffer.contents);
     uint32_t sizes[] = {(uint32_t)_tileWidth,(uint32_t)_tileHeight,(uint32_t)target.width,(uint32_t)target.height};
     [encoder setRenderPipelineState:_pipeline];
@@ -381,26 +392,37 @@ struct TileRow {
     uint32_t lastFG = UINT32_MAX, lastBG = UINT32_MAX, fg = 0, bg = 0;
     bool allowBackground = false;
     for (uint32_t y = 0; y < _rows; ++y) {
-        auto &row = _cache[y];
+        const auto slot = (next.top + y) % _rows;
+        auto &row = _cache[slot];
         const NSUInteger start = y * _columns;
         const bool selectedRow = _selection.length && start < NSMaxRange(_selection)
                               && start + _columns > _selection.location;
         // The cursor has independent damage, even on a clean row.
         const int cursorKey = _view.cursor_visible && y == _view.cursor_y
             ? int(2 * _view.cursor_x + _inactiveCursor) : -1;
-        const bool cacheable = !_historyOffset && !selectedRow;
+        const bool cacheable = !selectedRow;
         if (cacheable && !_dirty[y] && row.epoch == _epoch && row.cursor == cursorKey) {
-            std::copy(row.tiles.begin(), row.tiles.end(), tiles + count);
+            if (row.y == y) {
+                std::copy(row.tiles.begin(), row.tiles.end(), tiles + count);
+            } else {
+                // A retained row moved on screen. Rebase just its packed Y,
+                // leaving glyphs, colors and in-flight GPU buffers alone.
+                std::transform(row.tiles.begin(), row.tiles.end(), tiles + count, [y](Tile t) {
+                    t.pos = (t.pos & 0xffffu) | (y << 16);
+                    return t;
+                });
+            }
             count += row.tiles.size();
             continue;
         }
         const NSUInteger base = count;
         const auto epoch = _epoch;
+        const auto *cells = _cells.data() + slot * _columns;
         for (uint32_t x = 0; x < _columns; ++x) {
-            size_t index = y * _columns + x;
-            const auto &c = _cells[index];
+            size_t index = start + x;
+            const auto &c = cells[x];
             if (!c.scalar) continue;
-            uint32_t width = x+1 < _columns && !_cells[index + 1].scalar ? 2 : 1;
+            uint32_t width = x+1 < _columns && !cells[x + 1].scalar ? 2 : 1;
             bool cursor = _view.cursor_visible && y == _view.cursor_y && x <= _view.cursor_x && _view.cursor_x < x + width;
             bool selected = _selection.length && index < NSMaxRange(_selection) && index + width > _selection.location;
             if (!selected && c.scalar == 32 && !c.mark && !c.bg && !(c.flags & 0xac) && !cursor) continue;
@@ -416,15 +438,11 @@ struct TileRow {
                 if (glyph == atlasFull) {
                     const auto capacity = std::min(maxSlots, _capacity * 2);
                     if (_capacity == maxSlots) { flush(); [self resetAtlas]; }
-                    if (![self allocateAtlas:capacity]) {
-                        _revision = 0;
-                        [encoder endEncoding];
-                        dispatch_semaphore_signal(_free);
-                        return nil;
-                    }
+                    if (![self allocateAtlas:capacity]) return abortFrame();
                     glyph = [self glyph:c width:width row:ordinal x:x];
                 }
-                if (!c.mark && glyph) recent = {key, glyph};
+                if (!glyph || glyph == atlasFull) return abortFrame();
+                if (!c.mark) recent = {key, glyph};
             }
             if (lastFG != c.fg) {
                 lastFG = c.fg;
@@ -445,6 +463,7 @@ struct TileRow {
         // A row that straddles atlas pages must be rebuilt next frame.
         row.epoch = cacheable && epoch == _epoch ? epoch : 0;
         if (row.epoch) {
+            row.y = y;
             row.cursor = cursorKey;
             row.tiles.assign(tiles + base, tiles + count);
         }
@@ -458,6 +477,8 @@ struct TileRow {
         dispatch_semaphore_signal(available);
         if (completion) completion(completed.status == MTLCommandBufferStatusCompleted);
     }];
+    _viewport = next;
+    _next = (n + 1) % 3;
     [cb commit];
     return cb;
 }

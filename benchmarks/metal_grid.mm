@@ -31,23 +31,28 @@ int main() {
         for (unsigned y = 1; y < rows; ++y) setup += line;
         auto feed = [&](std::string const& s) { assert(ichor_feed(t,(const uint8_t *)s.data(),s.size())); };
         feed(setup);
-        auto sample = [&](const char *label, const std::string &a, const std::string &b) {
+        auto sample = [&](const char *label, const std::string &a, const std::string &b, bool check = false) {
             std::vector<double> feedSamples, submit, gpu, wall, cpu;
             double process = 0;
+            unsigned draws = 0;
             for (int i = -20; i < 300; ++i) @autoreleasepool {
                 if (i == 0) process = us(CLOCK_PROCESS_CPUTIME_ID);
                 auto t0 = us(CLOCK_MONOTONIC_RAW), c0 = us();
                 feed(i%2 ? a : b);
                 auto c1 = us();
-                auto command = [grid render:image drawable:nil completion:nil];
+                bool draw = !check || [grid hasLiveChanges];
+                auto command = draw ? [grid render:image drawable:nil completion:nil] : nil;
                 auto c2 = us();
-                [command waitUntilCompleted];
-                assert(command.status == MTLCommandBufferStatusCompleted);
+                if (draw) {
+                    [command waitUntilCompleted];
+                    assert(command.status == MTLCommandBufferStatusCompleted);
+                }
                 auto c3 = us(), t3 = us(CLOCK_MONOTONIC_RAW);
                 if (i < 0) continue;
+                draws += draw;
                 feedSamples.push_back(c1-c0);
                 submit.push_back(c2-c1);
-                gpu.push_back((command.GPUEndTime-command.GPUStartTime)*1e6);
+                if (draw) gpu.push_back((command.GPUEndTime-command.GPUStartTime)*1e6);
                 cpu.push_back(c3-c0);
                 wall.push_back(t3-t0);
             }
@@ -56,6 +61,11 @@ int main() {
                 std::sort(samples.begin(), samples.end());
                 return samples[samples.size() * percentile / 100];
             };
+            if (check) {
+                printf("%-14s draws=%u/%zu feed=%.2f check+submit=%.2f p95=%.2f cpu=%.2f wall=%.2f\n",
+                       label, draws, cpu.size(), p(feedSamples), p(submit), p(submit, 95), p(cpu), p(wall));
+                return;
+            }
             const auto excluded = start + image.allocatedSize;
             const auto used = device.currentAllocatedSize;
             printf("%-14s feed=%.2f render=%.2f p95=%.2f gpu=%.2f cpu=%.2f wall=%.2f proc=%.2f memory=%lu\n",
@@ -68,6 +78,14 @@ int main() {
         sample("repaint",setup,setup);
         grid.historyOffset = 10;
         sample("history",line,line);
+        // One scheduling opportunity per feed, including the no-draw path.
+        // The control changes only the second row, with the cursor restored.
+        grid.historyOffset = 0;
+        const std::string status = "\0337\033[35;1H\033[2K\033[36mCompiling\033[0m worker.mm"
+                                   "\033[36;1H\033[2KProgress: ";
+        const auto a = status + "20%\0338", b = status + "21%\0338";
+        sample("status-repeat", a, a, true);
+        sample("status-change", a, b, true);
         assert(ichor_destroy(t));
         blood_thread_leave();
     }

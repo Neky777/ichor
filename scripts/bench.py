@@ -75,6 +75,38 @@ def workloads(n):
     yield "agent", agent, screen, cell_width(final), bottom, history
 
 
+def region_workloads(n):
+    """Hold a header and draft still while the 30 log rows between them scroll."""
+    setup = b"worker\x1b[32;1H> draft\x1b[2;31r\x1b[31;1H"
+    for name, color, suffix in [
+        ("region", "", "x" * 90),
+        ("region-style", "\x1b[1;36m", "✓ built 京都 · сборка " + "y" * 60),
+    ]:
+        def line(i):
+            return f"{i % 64:02d} {suffix}"
+        block = b"".join(f"\r\n{color}{line(i)}\x1b[0m".encode() for i in range(64))
+        data = setup + block * (n // 64) + block[:len(block) // 64 * (n % 64)]
+        frame = ["worker"] + [line(i) for i in range(n - 30, n)] + ["> draft"]
+        yield name, data, frame, cell_width(frame[-2]), 30, 0
+
+
+def edit_workloads(n):
+    """Exercise overlapping shifts on both a short prompt and a full line."""
+    for size in (24, 110):
+        initial = ("0123456789" * 11)[:size]
+        for insert in (False, True):
+            op = "@" if insert else "P"
+            kind = "insert" if insert else "delete"
+            data = f"\r\x1b[2K{initial}\x1b[3G\x1b[5{op}\x1b[19G\x1b[3{op}".encode() * n
+            line = initial.ljust(120)
+            for i, count in ((2, 5), (18, 3)):
+                if insert:
+                    line = line[:i] + " " * count + line[i:-count]
+                else:
+                    line = line[:i] + line[i+count:] + " " * count
+            yield f"{kind}-{size}", data, [line.rstrip()] + [""] * 31, 18, 0, 0
+
+
 def child_cpu():
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     return (usage.ru_utime + usage.ru_stime) * 1000
@@ -100,6 +132,9 @@ def main():
     parser.add_argument("--engine", action="append", default=[], metavar="NAME=PATH",
                         help="additional headless adapter accepting --memory")
     parser.add_argument("--reference", help="path to the locked vt100 adapter")
+    corpus = parser.add_mutually_exclusive_group()
+    corpus.add_argument("--regions", action="store_true", help="scroll logs above a fixed draft")
+    corpus.add_argument("--edits", action="store_true", help="insert and delete cells on short and dense rows")
     parser.add_argument("--memory", action="store_true", help="use feed-only benchmark binaries")
     parser.add_argument("--runs", type=int, default=7)
     parser.add_argument("--lines", type=int, default=100_000)
@@ -128,7 +163,8 @@ def main():
     results = {"system": system, "scope": scope, "lines": args.lines, "cases": {}}
     print(f"{system} | {scope} | {args.lines:,} updates | 1 warmup + {args.runs} runs per binary")
     print(f"{'case':12} {'bytes':>12}", *(f"{label:>11}" for label in commands), "  median ms")
-    for name, payload, lines, x, y, history in workloads(args.lines):
+    corpus = region_workloads if args.regions else edit_workloads if args.edits else workloads
+    for name, payload, lines, x, y, history in corpus(args.lines):
         expected = {
             "cols": 120, "rows": 32, "cursor_visible": True, "alternate": False,
             "cursor_x": x, "cursor_y": y,

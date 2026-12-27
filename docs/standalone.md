@@ -2,9 +2,11 @@
   <img src="../brand/aion/Icon.png" width="96" height="96" alt="ICHOR app icon">
 </p>
 
-# ICHOR for macOS · Preview 5
+# ICHOR for macOS · Preview 6
 
-ICHOR.app is a local terminal built on the ICHOR 0.11 Blood core and the Metal view used by NEKYIA. Each tab opens a new shell. Existing NEKYIA sessions, projects and agent settings stay separate.
+ICHOR.app is a local terminal built on the ICHOR 0.12 Blood core and the Metal view used by NEKYIA. Each tab opens a new shell. Existing NEKYIA sessions, projects and agent settings stay separate.
+
+Preview 6 [reuses rows across scrolling](viewport.md) and skips identical status updates. Selection and cursor placement stay in visible row order.
 
 ## Build and run
 

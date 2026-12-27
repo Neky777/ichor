@@ -187,11 +187,26 @@ int main() {
         paint();
         for (int i = 0; i < 100; ++i) feed(@"\033[3;1Hstatus");
         assert(!dirty() && clock.paused);
-        feed(@"\033[32m\033[3;1Hstatus"); // Only the color changes.
+
+        // Identical two-row updates stay idle. A separate footer must not
+        // accumulate with already verified rows in the next change mask.
+        NSString *status = @"\033[31m\033[3;1H\033[2Kstatus\033[5;1H\033[2Kworker";
+        NSString *footer = @"\033[6;1H\033[2Kready";
+        NSString *all = [status stringByAppendingString:footer];
+        feed(all);
+        paint();
+        for (int i = 0; i < 100; ++i) {
+            feed(status);
+            feed(footer);
+        }
+        assert(!dirty() && clock.paused);
+        feed(all); // Three rows in one feed exceed the comparison budget.
+        paint();
+        feed(@"\033[3;1Hstatus\033[5;1H\033[32mworker"); // Only the second row's color changes.
         paint();
         feed(@"\033[4;1H👩🏽‍💻");
         paint();
-        feed(@"\033[4;1H👩🏽‍🚀"); // Same base and first mark.
+        feed(@"\033[31m\033[3;1Hstatus\033[32m\033[4;1H👩🏽‍🚀"); // Same base and first mark.
         paint();
         feed(@"\033[?25h");
         paint();
@@ -222,7 +237,19 @@ int main() {
         [view followOutput];
         paint();
         assert(view.historyOffset == 0 && !window.visible);
-        puts("PASS: control traffic, idle status, cursor, style, cluster, selection and ring wakeups");
+
+        // A scroll over a blank alternate screen changes neither the cells
+        // nor the history length. Its full mask still forces a new snapshot.
+        assert([view setColumns:120 rows:2]);
+        [view layoutSubtreeIfNeeded];
+        paint();
+        feed(@"\033[?1049h\033[?25l\033[2;1H");
+        paint();
+        feed(@"\n");
+        paint();
+        feed(@"\033[?1049l");
+        paint();
+        puts("PASS: control traffic, two-row status, cursor, style, cluster, selection, resize and scroll wakeups");
         [view removeFromSuperview];
         puts("PASS: covered handoff, release, parser, history, find, grace, late completion, wake and echo priority");
     }
