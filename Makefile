@@ -140,7 +140,7 @@ build/ownership build/ownership_ipc: build/%: benchmarks/%.c build/libichor.a
 	$(CC) -std=gnu11 -O3 -Wall -Wextra -Ibuild $< build/libichor.a -o $@
 
 # Standalone macOS preview. The headless core and NEKYIA library do not
-# depend on the application, its window lifecycle or the icon generator.
+# depend on the application, its window lifecycle or its artwork.
 APP_SRC := macos/AppPTY.mm macos/TerminalWindow.mm macos/Standalone.mm
 APP_HEADERS := macos/AppPTY.h macos/Standalone.h macos/InputQueue.hpp macos/IchorView.h
 APP_FLAGS := $(METAL_FLAGS) -Imacos -Werror
@@ -149,7 +149,7 @@ APP_LINK := build/libIchorMetal.a build/libichor.a $(METAL_LINK)
 .PHONY: app app-check
 app: build/ICHOR.app/Contents/MacOS/ICHOR
 
-build/ICHOR.app/Contents/MacOS/ICHOR: build/ichor-terminal macos/App-Info.plist scripts/ichor-icon.swift scripts/terminal-app.sh
+build/ICHOR.app/Contents/MacOS/ICHOR: build/ichor-terminal macos/App-Info.plist brand/aion/ICHOR-Aion.icns scripts/terminal-app.sh
 	bash scripts/terminal-app.sh
 
 build/ichor-terminal: macos/AppMain.mm $(APP_SRC) $(APP_HEADERS) build/libIchorMetal.a

@@ -1,14 +1,27 @@
-# ICHOR
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/aion/Mark.png">
+    <img src="brand/aion/Icon.png" width="128" height="128" alt="Aion, the ICHOR emblem">
+  </picture>
+</p>
 
-**A terminal engine for people and AI agents, written in Blood.**
+<h1 align="center">ICHOR</h1>
 
-A person watches a build in a terminal. An agent wants the line that just changed. ICHOR gives both consumers a view of the same screen, even when no window is open.
+<p align="center"><strong>A terminal engine for people and AI agents, written in Blood.</strong></p>
 
-The **0.10 developer build** includes a headless core, a C library, an interactive Metal terminal and a reusable macOS view. [NEKYIA Alpha 50](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) uses ICHOR for local, worker and Linux-backed panes. New holders maintain the screen when detached. A pane can switch to SwiftTerm on the same live PTY.
+<p align="center">
+  <a href="#try-it">Quick start</a> ·
+  <a href="docs/standalone.md">macOS app</a> ·
+  <a href="docs/lab.md#embedding">C interface</a> ·
+  <a href="docs/alpha50.md">Benchmarks</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-**[ICHOR for macOS · Preview 3](docs/standalone.md)** opens a standalone terminal with native tabs, search and local shells. Build it with `make app` and launch it with `open build/ICHOR.app` on Apple Silicon with macOS 26 or later.
+While you watch a build scroll by, an agent can ask which rows changed since its last read. Both see the same terminal state. The headless core can run without a window.
 
-[0.10 rendering and history measurements](docs/alpha50.md) · [0.8 agent replay, echo and resizing](docs/alpha35.md) · [0.6 memory, input and color](docs/alpha25.md) · [0.5 display, search and worker reads](docs/alpha21.md) · [Parser ownership](docs/ownership.md) · [0.4 interaction and measurements](docs/alpha17.md) · [Design principles](docs/direction.md) · [Session protocol](docs/session.md) · [0.3 interaction and measurements](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 baseline](docs/performance.md) · [Changelog](CHANGELOG.md)
+The **0.10 developer build** includes a headless core, a C library, a Metal renderer and a reusable macOS view. [NEKYIA Alpha 50](https://github.com/Neky777/nekyia-2.0/blob/main/docs/ichor.md) uses ICHOR for local, worker and Linux-backed panes. Its holders keep the terminal running when you detach. A pane can switch to SwiftTerm on the same live PTY.
+
+**[ICHOR for macOS · Preview 4](docs/standalone.md)** opens a standalone terminal with native tabs, search and local shells. On Apple silicon with macOS 26 or later, run `make app` and then `open build/ICHOR.app`.
 
 ## Try it
 
@@ -100,6 +113,12 @@ Run `make compare` for a side-by-side comparison with vt100 0.18.1. This optiona
 | [bridge.blood](bridge.blood) | C handles and incremental native snapshots |
 | [macos](macos) | Core Text glyph atlas, Metal renderer and the local shell preview |
 | [main.blood](main.blood) | Command-line entry point |
+
+## Design and measurements
+
+- [Design principles](docs/direction.md) · [Parser ownership](docs/ownership.md) · [Session protocol](docs/session.md) · [Aion artwork](brand/aion/README.md)
+- [0.10 Rendering and history](docs/alpha50.md) · [0.8 Agent replay, echo and resizing](docs/alpha35.md) · [0.6 Memory, input and color](docs/alpha25.md) · [0.5 Display, search and worker reads](docs/alpha21.md)
+- [0.4 Interaction](docs/alpha17.md) · [0.3 Interaction](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 Baseline](docs/performance.md)
 
 ## Current limits
 

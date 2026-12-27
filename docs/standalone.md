@@ -1,6 +1,10 @@
-# ICHOR for macOS · Preview 3
+<p align="center">
+  <img src="../brand/aion/Icon.png" width="96" height="96" alt="ICHOR app icon">
+</p>
 
-ICHOR.app is a local terminal built on the ICHOR 0.9 Blood core and the Metal view used by NEKYIA. Each tab opens a new shell. Existing NEKYIA sessions, projects and agent settings stay separate.
+# ICHOR for macOS · Preview 4
+
+ICHOR.app is a local terminal built on the ICHOR 0.10 Blood core and the Metal view used by NEKYIA. Each tab opens a new shell. Existing NEKYIA sessions, projects and agent settings stay separate.
 
 ## Build and run
 
@@ -11,7 +15,7 @@ make app
 open build/ICHOR.app
 ```
 
-The build draws the app icon locally, signs the bundle ad hoc and verifies the signature. The preview stays in the build directory. It has no installer, notarization or automatic updates. The existing `make metal` target still builds the single-pane lab.
+The build copies the original [Aion icon set](../brand/aion/README.md) into the bundle, signs the app ad hoc and verifies the signature. The preview stays in the build directory. It has no installer, notarization or automatic updates. The existing `make metal` target still builds the single-pane lab.
 
 ## Work in a terminal
 

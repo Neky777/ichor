@@ -10,8 +10,8 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m 755 build/ichor-terminal "$bundle/Contents/MacOS/ICHOR"
 install -m 644 macos/App-Info.plist "$bundle/Contents/Info.plist"
 plutil -lint "$bundle/Contents/Info.plist"
-swift scripts/ichor-icon.swift "$tmp/ICHOR.iconset"
-iconutil --convert icns "$tmp/ICHOR.iconset" --output "$bundle/Contents/Resources/ICHOR.icns"
+# The small sizes have their own artwork. Preserve the complete Aion icon set.
+install -m 644 brand/aion/ICHOR-Aion.icns "$bundle/Contents/Resources/ICHOR.icns"
 codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
 target=build/ICHOR.app

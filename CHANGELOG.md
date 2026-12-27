@@ -1,5 +1,10 @@
 # Changelog
 
+## macOS Preview 4 · ICHOR 0.10 · Aion
+
+- Use the original Aion icon set in the standalone Mac app. The bundle preserves all ten icon representations supplied by the designer.
+- Add [Aion artwork](brand/aion/README.md) and light and dark theme variants to the repository. The terminal core and NEKYIA integration are unchanged.
+
 ## 0.10.0-dev · NEKYIA Alpha 50 · macOS Preview 3
 
 - Grow the Metal glyph atlas on demand, keep smaller tile buffers and reuse common glyphs. Skip redundant frames for changes that leave the visible terminal untouched.

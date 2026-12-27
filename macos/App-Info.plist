@@ -9,7 +9,7 @@
     <key>CFBundleExecutable</key><string>ICHOR</string>
     <key>CFBundleIconFile</key><string>ICHOR.icns</string>
     <key>CFBundleShortVersionString</key><string>0.10.0</string>
-    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleVersion</key><string>4</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleLocalizations</key><array><string>en</string><string>ru</string></array>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
