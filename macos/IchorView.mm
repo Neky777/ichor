@@ -25,6 +25,12 @@ static constexpr NSUInteger maxRows = 512;
 - (void)tick:(CADisplayLink *)clock { [self.owner tick:clock]; }
 @end
 
+// Allocated only for an explicit one-shot timing probe.
+struct IchorFrameProbe {
+    CFTimeInterval submitted = 0;
+    id<MTLCommandBuffer> buffer = nil;
+};
+
 @implementation IchorView {
     CADisplayLink *_clock;
     BOOL _dirty, _primed, _primeQueued, _displayRequested, _hasFrame;
@@ -41,6 +47,7 @@ static constexpr NSUInteger maxRows = 512;
     uint64_t _echoRevision;
     ichor_IchorView _inputView;
     CGFloat _remainder;
+    BOOL _wheelPrecise, _wheelReports;
     uint32_t _modes;
     BOOL _focused;
     unsigned _pressed;
@@ -87,6 +94,7 @@ static constexpr NSUInteger maxRows = 512;
 - (BOOL)configureFont:(NSFont *)font cellSize:(CGSize)size {
     if (!font || !(size.width >= 1 && size.width <= 32 && size.height >= 1 && size.height <= 64)) return NO;
     if ([_baseFont isEqual:font] && CGSizeEqualToSize(_cellSize, size)) return YES;
+    _remainder = 0;
     _baseFont = font;
     _cellSize = size;
     [_grid configureFont:font cellSize:size];
@@ -293,6 +301,7 @@ static constexpr NSUInteger maxRows = 512;
     if (_grid) {
         if (![_grid resizeWidth:size.width height:size.height scale:scale]) return NO;
     } else if (!ichor_resize(_port.handle, (uint32_t)cols, (uint32_t)rows)) { return NO; }
+    if (cols != _port.cols || rows != _port.rows) _remainder = 0;
     if (!_port.sync((uint32_t)cols, (uint32_t)rows)) return NO;
     if (_find && !_find->compatible(_port)) [self refreshFind];
     if (_canvas && !CGSizeEqualToSize(_canvas.drawableSize, size)) {
@@ -309,6 +318,17 @@ static constexpr NSUInteger maxRows = 512;
     // Keep AppKit responsive even when the GPU falls behind. The next
     // completion schedules one redraw of the newest grid, with no lost bytes.
     if (_inFlight >= 2) { _drawPending = YES; return; }
+    // A confirmed echo may bypass the compositor queue for a short typing
+    // burst. Restore sync on the next ordinary draw, with no idle timer.
+    // Output still uses the display link. Wheel gestures end the burst.
+    CAMetalLayer *layer = (CAMetalLayer *)view.layer;
+    if (_lastImmediate && (CACurrentMediaTime() - _lastImmediate >= 0.120 || _port.offset))
+        _lastImmediate = 0;
+    BOOL synchronized = !_lastImmediate;
+    if (layer.displaySyncEnabled != synchronized) layer.displaySyncEnabled = synchronized;
+
+    auto timing = self.nextFrameTiming;
+    const auto draw = timing ? CACurrentMediaTime() : 0;
     id<CAMetalDrawable> drawable = view.currentDrawable;
     if (!drawable) {
         // A drawable can be temporarily unavailable during a resize.
@@ -316,6 +336,19 @@ static constexpr NSUInteger maxRows = 512;
         if (++_retries <= 3) [self scheduleFrame];
         else { _retries = 0; [self failed]; }
         return;
+    }
+    std::shared_ptr<IchorFrameProbe> probe;
+    if (timing) {
+        const auto acquired = CACurrentMediaTime();
+        self.nextFrameTiming = nil;
+        probe = std::make_shared<IchorFrameProbe>();
+        [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
+            const auto time = frame.presentedTime;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                timing(draw, acquired, probe->submitted, probe->buffer.GPUEndTime, time);
+                probe->buffer = nil;
+            });
+        }];
     }
     if (_findPanel && _findTop != _port.top()) [self drawFind];
     _primed = YES;
@@ -337,7 +370,7 @@ static constexpr NSUInteger maxRows = 512;
     __weak IchorView *weakSelf = self;
     const auto generation = _displayGeneration;
     ++_inFlight;
-    BOOL submitted = [_grid render:drawable.texture drawable:drawable completion:^(BOOL ok) {
+    id<MTLCommandBuffer> submitted = [_grid render:drawable.texture drawable:drawable completion:^(BOOL ok) {
         dispatch_async(dispatch_get_main_queue(), ^{
             IchorView *view = weakSelf;
             if (!view || generation != view->_displayGeneration) return;
@@ -357,7 +390,11 @@ static constexpr NSUInteger maxRows = 512;
                 [view->_canvas draw];
             }
         });
-    }] != nil;
+    }];
+    if (probe) {
+        probe->submitted = CACurrentMediaTime();
+        probe->buffer = submitted;
+    }
     if (!submitted) { --_inFlight; [self failed]; }
 }
 - (void)viewDidMoveToWindow {
@@ -394,7 +431,10 @@ static constexpr NSUInteger maxRows = 512;
     BOOL focused = self.window.isKeyWindow && self.window.firstResponder == (self.inputTarget ?: self);
     if (_focused == focused) return;
     _focused = focused;
-    if (!focused) _echoRevision = 0;
+    if (!focused) {
+        _echoRevision = 0;
+        _lastImmediate = 0;
+    }
     if ((_modes & 16) && self.sendInput) self.sendInput([NSData dataWithBytes:focused ? "\033[I" : "\033[O" length:3]);
     [self invalidateFrame];
 }
@@ -468,7 +508,7 @@ static constexpr NSUInteger maxRows = 512;
         return YES;
     }
     if (!_canvas || (_primed && _retireTimer)) return YES;
-    if (_primed && !_retries && _port.selecting == selecting && !self.nextPresentation) {
+    if (_primed && !_retries && _port.selecting == selecting && !self.nextPresentation && !self.nextFrameTiming) {
         if (!oldOffset && !_port.offset) {
             // A pending tick takes the latest snapshot. Leave layout,
             // focus, palette and visibility invalidations unconditional.
@@ -760,6 +800,8 @@ static constexpr NSUInteger maxRows = 512;
 }
 - (void)mouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self.inputTarget ?: self];
+    _echoRevision = 0;
+    _lastImmediate = _remainder = 0;
     if ([self track:event]) {
         int button = event.buttonNumber == 1 ? 2 : (event.buttonNumber == 2 ? 1 : 0);
         _pressed |= 1u << button;
@@ -767,7 +809,6 @@ static constexpr NSUInteger maxRows = 512;
         return;
     }
     NSPoint p = [self cellUnder:event];
-    _remainder = 0;
     _port.begin(p.x, p.y, (unsigned)event.clickCount, event.modifierFlags & NSEventModifierFlagShift);
     [self invalidateFrame];
 }
@@ -798,18 +839,35 @@ static constexpr NSUInteger maxRows = 512;
     [self invalidateFrame];
 }
 - (void)scrollWheel:(NSEvent *)event {
-    // In a host pane the responder chain can lead straight back to the
-    // control that forwarded this event. Only standalone views may bubble it.
-    if (fabs(event.scrollingDeltaX) > fabs(event.scrollingDeltaY)) {
+    _echoRevision = 0;
+    _lastImmediate = 0;
+    const BOOL precise = event.hasPreciseScrollingDeltas, reports = [self track:event];
+    const auto phase = event.phase | event.momentumPhase;
+    const bool ended = phase & (NSEventPhaseEnded | NSEventPhaseCancelled);
+    if ((phase & (NSEventPhaseBegan | NSEventPhaseMayBegin)) ||
+        _wheelReports != reports || _wheelPrecise != precise) _remainder = 0;
+    _wheelReports = reports;
+    _wheelPrecise = precise;
+
+    // A host forwarding to its display must never receive the same event
+    // back through the responder chain.
+    const CGFloat dx = event.scrollingDeltaX, dy = event.scrollingDeltaY;
+    if (!std::isfinite(dy) || (phase & NSEventPhaseCancelled)) { _remainder = 0; return; }
+    if (fabs(dx) > fabs(dy)) {
+        if (ended) _remainder = 0;
         if (!self.inputTarget) [super scrollWheel:event];
         return;
     }
-    CGFloat height = self.bounds.size.height / _port.rows;
-    if (event.phase == NSEventPhaseBegan || _remainder * event.scrollingDeltaY < 0) _remainder = 0;
-    _remainder += event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1.0 / MAX(1, height) : 3.);
-    int n = int(_remainder);
-    _remainder -= n;
-    if (n && [self track:event]) {
+
+    // Accumulate signed pixels, including small reversals. Host margins
+    // below the last complete row are outside the scrollable grid.
+    const CGFloat gridHeight = _canvas.frame.size.height;
+    const CGFloat cell = gridHeight > 0 ? gridHeight / _port.rows : (_cellSize.height ?: 19);
+    const CGFloat unit = precise ? MAX(1, cell) : 1;
+    const CGFloat distance = _remainder + (precise ? dy : dy * 3);
+    const int n = int(std::clamp(distance / unit, -1000000., 1000000.));
+    _remainder = ended ? 0 : fmod(distance, unit);
+    if (n && reports) {
         for (int i = 0; i < std::min(32, abs(n)); ++i) [self sendMouse:event button:n > 0 ? 64 : 65 release:NO];
     } else if (n) {
         const auto before = _port.offset;

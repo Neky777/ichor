@@ -148,6 +148,9 @@ int main() {
         feed(@"x");
         assert([view.liveRows.lastObject isEqual:@"draft-restored-detachedx"]);
         assert(![[view valueForKey:@"dirty"] boolValue] && [[view valueForKey:@"inFlight"] unsignedIntValue] == 1);
+        CAMetalLayer *layer = (CAMetalLayer *)[[view valueForKey:@"canvas"] layer];
+        assert(!layer.displaySyncEnabled);
+        [view setValue:@(CACurrentMediaTime() - 1) forKey:@"lastImmediate"];
         feed(@"y");
         assert([[view valueForKey:@"dirty"] boolValue] && [[view valueForKey:@"inFlight"] unsignedIntValue] == 1);
 
@@ -164,6 +167,7 @@ int main() {
             drain(0.04);
         };
         paint();
+        assert(layer.displaySyncEnabled);
         CADisplayLink *clock = [view valueForKey:@"clock"];
         __block NSString *title;
         __block NSData *reply;

@@ -36,6 +36,23 @@ static bool routesOnce() {
     int horizontal = wheel(60, 0);
     int diagonal = wheel(-40, 4);
     assert(view.historyOffset == 0);
+    view.frame = NSMakeRect(0, 0, 240, 90);
+    // Four 19 pt rows plus 14 pt of margin. A small reversal must keep
+    // the signed remainder (17 - 2 + 4 is one row).
+    assert([view configureFont:[NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightRegular]
+                      cellSize:CGSizeMake(9, 19)]);
+    wheel(0, 17);
+    wheel(0, -2);
+    assert(view.historyOffset == 0);
+    wheel(0, 4);
+    assert(view.historyOffset == 1);
+    [view followOutput];
+    wheel(0, 18);
+    assert([view feed:[@"\033[?1000h" dataUsingEncoding:NSUTF8StringEncoding]]);
+    wheel(0, 10);
+    assert([view feed:[@"\033[?1000l" dataUsingEncoding:NSUTF8StringEncoding]]);
+    wheel(0, 12);
+    assert(view.historyOffset == 0);
     int vertical = wheel(2, 80);
     assert(view.historyOffset == 2);
     [view followOutput];

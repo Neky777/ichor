@@ -95,6 +95,21 @@ int main() {
     p.all();
     assert(p.text() == U"src/worker/long-path.rs\nnext\nabc12345678中\nexactly 12  cols");
     assert(ichor_destroy(p.handle));
+    p = ichor::Viewport{};
+    p.handle = ichor_create(12, 3, 8);
+    assert(p.handle && p.sync(12, 3));
+    write("one\r\ntwo\r\nthree\r\nfour\r\nfive");
+    p.scroll(1);
+    p.begin(1, 0, 2, false);
+    auto line = p.top();
+    assert(p.text() == U"two");
+    assert(ichor_resize(p.handle, 12, 2) && p.sync(12, 2));
+    assert(p.top() == line && p.text() == U"two" && p.offset == 2);
+    assert(ichor_resize(p.handle, 12, 5) && p.sync(12, 5));
+    assert(p.top() == line && p.text() == U"two");
+    assert(ichor_resize(p.handle, 10, 5) && p.sync(10, 5));
+    assert(!p.offset && !p.selecting);
+    assert(ichor_destroy(p.handle));
     blood_thread_leave();
     puts("PASS: selection, cluster extraction, scroll anchoring, input modes and backpressure");
 }

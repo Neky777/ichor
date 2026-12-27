@@ -2,9 +2,9 @@
   <img src="../brand/aion/Icon.png" width="96" height="96" alt="ICHOR app icon">
 </p>
 
-# ICHOR for macOS · Preview 4
+# ICHOR for macOS · Preview 5
 
-ICHOR.app is a local terminal built on the ICHOR 0.10 Blood core and the Metal view used by NEKYIA. Each tab opens a new shell. Existing NEKYIA sessions, projects and agent settings stay separate.
+ICHOR.app is a local terminal built on the ICHOR 0.11 Blood core and the Metal view used by NEKYIA. Each tab opens a new shell. Existing NEKYIA sessions, projects and agent settings stay separate.
 
 ## Build and run
 
@@ -48,3 +48,13 @@ App menus follow the system language, with Russian and English available. Use th
 Run `make app-check` in a logged-in macOS graphical session. The tests use disposable homes and local `/bin/sh` processes. They cover terminal size, input isolation, foreground jobs, output before exit, native tab selection, current directory, search, zoom, close and quit cancellation, and shell cleanup. The window check briefly shows test windows. It needs no model accounts, network or access to NEKYIA.
 
 To check a packaged build manually, open two tabs, run `sleep 20` in one and switch to the other. Press ⌘Q and choose Cancel. Return to the first tab and press Control-C. Both shells should still accept input.
+
+## Keyboard echo and scrolling
+
+The view remembers the cursor and grid revision for up to 50 ms after keyboard input. A cursor move or damage on its row can trigger an immediate draw once per display interval. This remains a heuristic. The PTY supplies all visible text.
+
+For 120 ms after a qualifying change, the Metal layer can present without waiting for vertical sync. This can reduce latency and can also cause uneven frame spacing or tearing during typing. The display link still schedules ordinary output. A wheel gesture, mouse press, loss of focus or entry into history ends priority. The next draw restores synchronization without an expiry timer. Covered panes keep their existing resource retirement policy.
+
+The wheel accumulates signed motion over complete grid cells. Switching between local scrollback and terminal mouse reporting starts a fresh accumulation. A height-only resize preserves the first visible history row and selection while those rows still exist. Rewrapping to a new column count clears both.
+
+For an embedded measurement, set `nextFrameTiming` once before feeding the echo. The callback reports Core Animation host times for draw entry, drawable acquisition, return from submission, GPU end and presentation. GPU end can be unavailable and a dropped drawable has a zero presentation timestamp. Use `make cadence` to sample mixed terminal output and echo on a visible Mac desktop. These timestamps exclude hardware key travel and panel scanout.

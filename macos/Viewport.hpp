@@ -43,7 +43,9 @@ struct Viewport {
         if (!width || !height) return false;
         ichor_IchorStatus s = {};
         if (!ichor_status(handle, &s)) return false;
-        if (s.generation != state.generation || width != cols || height != rows) {
+        // Height-only resizing moves retained rows without rewrapping them.
+        // When the cursor moves up, archived advances by the same amount.
+        if (s.generation != state.generation || width != cols) {
             offset = 0;
             anchored = selecting = false;
         } else if (offset) {
@@ -52,7 +54,9 @@ struct Viewport {
         state = s;
         cols = width;
         rows = height;
-        if (anchored && std::min(anchor, tip).line < first()) anchored = selecting = false;
+        if (anchored && (std::min(anchor, tip).line < first() ||
+                         std::max(anchor, tip).line >= int64_t(state.archived) + rows))
+            anchored = selecting = false;
         return true;
     }
 

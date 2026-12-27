@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0-dev · NEKYIA Alpha 73 · macOS Preview 5
+
+- Give PTY echoes a short low-latency presentation window. Keep ordinary output and scrolling on the display clock. See [behavior and tradeoffs](docs/standalone.md#keyboard-echo-and-scrolling).
+- Provide one-shot timings for drawable acquisition, submission, GPU completion and presentation in the macOS view.
+- Use the actual grid height for trackpad motion, retain fractional reversals and isolate terminal mouse reporting from local history. Preserve retained history and selections across height-only resizes.
+- Keep the Blood terminal implementation, C ABI and PTY protocol unchanged.
+
 ## macOS Preview 4 · ICHOR 0.10 · Aion
 
 - Use the original Aion icon set in the standalone Mac app. The bundle preserves all ten icon representations supplied by the designer.

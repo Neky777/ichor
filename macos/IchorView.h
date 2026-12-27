@@ -22,6 +22,11 @@ NS_ASSUME_NONNULL_BEGIN
 // Optional one-shot diagnostic. The next submitted drawable reports the
 // presentation timestamp in Core Animation host time, or zero if dropped.
 @property (nonatomic, copy, nullable) void (^nextPresentation)(NSTimeInterval);
+// One shot, in host seconds. The GPU end time can be unavailable (zero).
+// Delivered on the main queue for the same drawable as nextPresentation.
+@property (nonatomic, copy, nullable) void (^nextFrameTiming)(
+    NSTimeInterval draw, NSTimeInterval acquired, NSTimeInterval submitted,
+    NSTimeInterval gpuEnd, NSTimeInterval presented);
 - (BOOL)feed:(NSData *)data;
 - (BOOL)setColumns:(NSUInteger)columns rows:(NSUInteger)rows;
 - (void)followOutput;
