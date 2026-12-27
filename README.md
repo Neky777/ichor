@@ -14,7 +14,7 @@
   <a href="docs/session.md">Session protocol</a> ·
   <a href="docs/lab.md#embedding">C API</a> ·
   <a href="docs/standalone.md">macOS app</a> ·
-  <a href="#design-and-measurements">Benchmarks</a>
+  <a href="docs/replay.md">Benchmarks</a>
 </p>
 
 <p align="center">Created by <a href="https://github.com/Neky777">Neky</a> for NEKYIA</p>
@@ -23,7 +23,15 @@ A build rewrites its progress line a hundred times. You see one line change.
 An agent reading the terminal can ask for just that row. ICHOR parses the
 byte stream once and lets each reader track its own revision.
 
-[![ICHOR renders a three-row terminal. Only row 1 changes from Build 0% to Build 100%, so the reader gets one row back.](docs/session.png)](docs/session.md)
+[![Time to process 100,000 synthetic agent updates in memory on Apple M1 Pro. ICHOR 31.6 ms, libghostty-vt 46.1 ms, alacritty_terminal 78.6 ms and kitty Screen 95.1 ms.](docs/agent-replay.svg)](docs/replay.md)
+
+ICHOR processed **100,000 synthetic agent updates in 31.6 ms** with Blood
+release defaults. This measures terminal parsing and screen updates in
+memory. Input latency and GPU rendering are outside the timer.
+
+[Six workloads and adapter details](docs/replay.md) ·
+[450 samples](benchmarks/results/m1-pro-011-feed.json) ·
+[Reproduce](docs/replay.md#reproduce)
 
 ## Try it
 
@@ -53,6 +61,8 @@ Ready
 ```
 
 ### Read a changed row
+
+[![ICHOR renders a three-row terminal. Only row 1 changes from Build 0% to Build 100%, so the reader gets one row back.](docs/session.png)](docs/session.md)
 
 A session client can ask for just the rows changed after a revision. This example uses a fresh instance, where the first nonempty feed advances revision 1 to 2.
 
@@ -152,7 +162,7 @@ Run `make compare` for a side-by-side comparison with vt100 0.18.1. This optiona
 ## Design and measurements
 
 - [Design principles](docs/direction.md) · [Parser ownership](docs/ownership.md) · [Session protocol](docs/session.md) · [Aion artwork](brand/aion/README.md)
-- [0.11 Keyboard echo and scrolling](docs/standalone.md#keyboard-echo-and-scrolling) · [0.10 Rendering and history](docs/alpha50.md) · [0.8 Agent replay, echo and resizing](docs/alpha35.md) · [0.6 Memory, input and color](docs/alpha25.md) · [0.5 Display, search and worker reads](docs/alpha21.md)
+- [0.11 Terminal replay](docs/replay.md) · [0.11 Keyboard echo and scrolling](docs/standalone.md#keyboard-echo-and-scrolling) · [0.10 Rendering and history](docs/alpha50.md) · [0.8 Agent replay, echo and resizing](docs/alpha35.md) · [0.6 Memory, input and color](docs/alpha25.md) · [0.5 Display, search and worker reads](docs/alpha21.md)
 - [0.4 Interaction](docs/alpha17.md) · [0.3 Interaction](docs/interaction.md) · [0.2 Terminal Lab](docs/lab.md) · [0.1 Baseline](docs/performance.md)
 
 ## Current limits

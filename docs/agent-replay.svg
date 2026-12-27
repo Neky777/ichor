@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="388" viewBox="0 0 960 388"
+     role="img" aria-labelledby="title desc">
+<title id="title">Time to process 100,000 synthetic agent updates</title>
+<desc id="desc">ICHOR 31.6 ms, libghostty-vt 46.1 ms, alacritty_terminal 78.6 ms, kitty Screen 95.1 ms. In-memory replay on Apple M1 Pro. Lower is better.</desc>
+<rect width="960" height="388" rx="14" fill="#090a0c"/>
+<g font-family="ui-monospace, Menlo, Consolas, monospace" fill="#eff0f4">
+<text x="36" y="45" fill="#ffd067" font-size="16" letter-spacing="2">ICHOR</text>
+<text x="924" y="45" text-anchor="end" fill="#b5b8c1" font-size="16">Apple M1 Pro</text>
+<text x="34" y="92" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="32" font-weight="600">100,000 agent updates</text>
+<text x="924" y="91" text-anchor="end" fill="#b5b8c1" font-size="17">Lower is better</text>
+<path stroke="#2f3137" d="M266 149V323"/>
+<text x="266" y="136" text-anchor="middle" fill="#a5a8b1" font-size="15">0</text>
+<path stroke="#2f3137" d="M401 149V323"/>
+<text x="401" y="136" text-anchor="middle" fill="#a5a8b1" font-size="15">25</text>
+<path stroke="#2f3137" d="M536 149V323"/>
+<text x="536" y="136" text-anchor="middle" fill="#a5a8b1" font-size="15">50</text>
+<path stroke="#2f3137" d="M671 149V323"/>
+<text x="671" y="136" text-anchor="middle" fill="#a5a8b1" font-size="15">75</text>
+<path stroke="#2f3137" d="M806 149V323"/>
+<text x="806" y="136" text-anchor="middle" fill="#a5a8b1" font-size="15">100</text>
+<g font-size="19" fill="#ffd067">
+<text x="36" y="173">ICHOR</text>
+<rect x="266" y="160" width="170.90" height="14" rx="2" fill="#ffd067"/>
+<text x="924" y="173" text-anchor="end">31.6 ms</text>
+</g>
+<g font-size="19" fill="#e5e6ec">
+<text x="36" y="219">libghostty-vt</text>
+<rect x="266" y="206" width="248.80" height="14" rx="2" fill="#838792"/>
+<text x="924" y="219" text-anchor="end">46.1 ms</text>
+</g>
+<g font-size="19" fill="#e5e6ec">
+<text x="36" y="265">alacritty_terminal</text>
+<rect x="266" y="252" width="424.53" height="14" rx="2" fill="#838792"/>
+<text x="924" y="265" text-anchor="end">78.6 ms</text>
+</g>
+<g font-size="19" fill="#e5e6ec">
+<text x="36" y="311">kitty Screen</text>
+<rect x="266" y="298" width="513.73" height="14" rx="2" fill="#838792"/>
+<text x="924" y="311" text-anchor="end">95.1 ms</text>
+</g>
+<text x="36" y="362" fill="#b5b8c1" font-size="16">In-memory replay  ·  Median of 15 runs  ·  No rendering or PTY I/O</text>
+</g></svg>

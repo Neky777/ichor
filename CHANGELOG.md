@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show a six-workload replay comparison with raw samples, adapter limitations and a reproducible [agent output chart](docs/replay.md).
 - Document a first session with a reproducible Metal capture and a one-row update.
 - Add the Apache 2.0 license for source code, with separate terms for Aion.
 - Include license and attribution files in local macOS app builds before signing.
