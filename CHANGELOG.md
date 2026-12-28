@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.12.0-preview.6 · Standalone macOS app · 2026-12-28
+
+- Package ICHOR for Apple silicon and macOS 26 or later in a drag-to-install DMG. The preview uses an ad hoc signature and has no Apple notarization.
+- Add `make dmg`, check the compressed image after mounting it, and produce a SHA-256 checksum. GitHub Actions saves both files for review on preview tags.
 
 - Show a six-workload replay comparison with raw samples, adapter limitations and a reproducible [agent output chart](docs/replay.md).
 - Document a first session with a reproducible Metal capture and a one-row update.

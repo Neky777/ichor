@@ -173,3 +173,7 @@ build/app-window-test: tests/app_window.mm $(APP_SRC) $(APP_HEADERS) build/libIc
 app-check: build/app-pty-test build/app-window-test
 	build/app-pty-test
 	build/app-window-test
+
+.PHONY: dmg
+dmg: app
+	PYTHON="$(PYTHON)" bash scripts/dmg/build.sh

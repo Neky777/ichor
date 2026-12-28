@@ -33,10 +33,12 @@ make check test
 | C ABI, row updates, input handling | `make native-test` |
 | Renderer, selection, keyboard or colors | `make metal-check` on an Apple silicon Mac with Metal |
 | Standalone app | `make app app-check` in a logged-in macOS 26+ session |
+| macOS disk image | `make dmg` with Swift and Python 3.9+ with venv and pip |
 | Replay speed | `make bench` on the same machine before and after |
 
 The [public CI job](.github/workflows/check.yml) runs the core and native
-tests, builds the macOS app and verifies its signature and notices.
+tests, builds the macOS app, verifies its signature and notices, and
+mounts the compressed disk image to check the copy and Finder layout.
 Run interactive checks locally on a Mac with a display.
 
 The app checks open disposable test windows. Use a temporary shell and
@@ -51,3 +53,22 @@ synthetic data. Keep build outputs, recordings and local toolchains out of Git.
 
 Submit only work you can contribute under the [project license](LICENSE).
 Keep third-party notices intact. [Aion](brand/aion/ARTWORK.txt) has separate terms.
+
+## Package a macOS preview
+
+Run `make dmg` from a clean checkout on an Apple silicon Mac. The build
+uses Apple's disk image tools and installs hash-pinned packaging wheels in
+a temporary virtual environment. The app itself uses only system libraries.
+The resulting DMG and `SHA256SUMS` are in `dist/`.
+
+Use a tag of the form `v<version>-preview.<build>`. The numbers must match
+`CFBundleShortVersionString` and `CFBundleVersion` in
+[App-Info.plist](macos/App-Info.plist). A mismatched tag fails packaging.
+Pushing a preview tag or running Checks manually saves the image and
+checksum in the **ICHOR-macos-arm64** workflow artifact.
+
+Publication is a separate maintainer step. Check the hash, mount the DMG,
+copy the app, eject the image and launch the copy. Attach the tested DMG
+and its matching checksum to a GitHub pre-release. Describe the signing
+status and platform requirements, then point the README download at that
+specific asset. Verify the public download from a signed-out session.

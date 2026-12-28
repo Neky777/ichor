@@ -8,6 +8,31 @@ ICHOR.app is a local terminal built on the ICHOR 0.12 Blood core and the Metal v
 
 Preview 6 [reuses rows across scrolling](viewport.md) and skips identical status updates. Selection and cursor placement stay in visible row order.
 
+## Install the preview
+
+Use a Mac with Apple silicon, Metal and macOS 26 or later. The standalone app
+includes its terminal engine. You can run it without NEKYIA, Blood or Xcode.
+
+1. Get the DMG and `SHA256SUMS` from the same [GitHub release](https://github.com/Neky777/ichor/releases).
+2. In the folder containing both files, run `shasum -a 256 -c SHA256SUMS`. Check for `OK` next to the exact image you downloaded. Stop if the check fails.
+3. Open the DMG, drag **ICHOR** to **Applications**, then eject the disk image.
+4. Open **ICHOR** from Applications. Press **⌘T** for another tab or **⌘F** to search.
+
+### First launch
+
+This preview uses an ad hoc signature. It has no Apple Developer ID signature
+or Apple notarization. The checksum checks the download against the release
+file. It cannot verify the developer's identity.
+
+If macOS says it cannot verify the developer, first confirm you trust the
+source and the checksum matches. After trying to open ICHOR, go to
+**System Settings → Privacy & Security → Open Anyway** for ICHOR.
+See [Apple's instructions](https://support.apple.com/en-us/102445).
+If macOS reports damage or malware, stop and do not open the app.
+
+Updates are manual. Quit ICHOR after finishing your shell sessions, then
+replace the copy in Applications with the new release.
+
 ## Build and run
 
 Use an Apple Silicon Mac with macOS 26 or later, Metal, the Apple command line tools and [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23). From the repository root, run the following commands.
@@ -17,7 +42,7 @@ make app
 open build/ICHOR.app
 ```
 
-The build copies the original [Aion icon set](../brand/aion/README.md) and [license notices](../THIRD_PARTY.md) into the bundle, signs the app ad hoc and verifies the signature. The preview stays in the build directory. It has no installer, notarization or automatic updates. The existing `make metal` target still builds the single-pane lab.
+The build copies the original [Aion icon set](../brand/aion/README.md) and [license notices](../THIRD_PARTY.md) into the bundle, signs the app ad hoc and verifies the signature. Run [`make dmg`](../CONTRIBUTING.md#package-a-macos-preview) to package the app in `dist/`. The existing `make metal` target still builds the single-pane lab.
 
 ## Work in a terminal
 
