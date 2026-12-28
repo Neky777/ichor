@@ -10,6 +10,15 @@
 <p align="center"><strong>A terminal engine for people and AI agents, written in Blood.</strong></p>
 
 <p align="center">
+  <a href="https://github.com/Neky777/ichor/releases/download/v0.12.0-preview.6/ICHOR-0.12.0-preview.6-macos-arm64.dmg"><img src="docs/download-mac.svg" width="232" height="46" alt="Download ICHOR for macOS (DMG)"></a>
+</p>
+
+<p align="center">
+  Preview 6 · Apple silicon · macOS 26+ · <a href="https://github.com/Neky777/ichor/releases/tag/v0.12.0-preview.6">Release notes and SHA-256</a><br>
+  Ad hoc signature, no Apple notarization. macOS may block <a href="docs/standalone.md#first-launch">first launch</a>.
+</p>
+
+<p align="center">
   <a href="#try-it">Quick start</a> ·
   <a href="docs/session.md">Session protocol</a> ·
   <a href="docs/lab.md#embedding">C API</a> ·
@@ -92,7 +101,8 @@ and `python3 scripts/session-preview.py` on a supported Mac to render it to `bui
 | `make` | Run [the CLI](docs/session.md) headless or feed it a recording. |
 | `make library` | Embed `build/libichor.a` with the generated `build/ichor.h`. See the [C example](tests/native.c). |
 | `make metal` | Try a shell in the [Metal renderer](docs/interaction.md) or capture a PNG. |
-| `make app` | Open a [standalone terminal](docs/standalone.md) with native tabs and search. |
+| `make app` | Build a [standalone terminal](docs/standalone.md) with native tabs and search. |
+| `make dmg` | Package the app and verify the disk image and checksum. |
 
 The **0.12 development build** powers local terminals, worker terminals and
 Linux-backed panes in NEKYIA. Hosts own the PTY and session lifetime.
@@ -100,8 +110,12 @@ The headless engine works independently of NEKYIA and the graphical view.
 
 ### Run the macOS app
 
-On Apple silicon with macOS 26 or later and the Xcode Command Line Tools,
-build Preview 6 locally.
+[Download the DMG](https://github.com/Neky777/ichor/releases/download/v0.12.0-preview.6/ICHOR-0.12.0-preview.6-macos-arm64.dmg) and drag **ICHOR** to **Applications**.
+The [installation guide](docs/standalone.md#install-the-preview) covers verification and first launch.
+The standalone terminal runs without NEKYIA, Blood or Xcode.
+
+To build from source on an Apple silicon Mac with macOS 26 or later,
+install the Xcode Command Line Tools and Blood 0.0.23. Run these commands from the repository root.
 
 ```sh
 make app

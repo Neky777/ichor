@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="232" height="46" viewBox="0 0 232 46" role="img" aria-labelledby="title">
+  <title id="title">Download for macOS</title>
+  <defs>
+    <linearGradient id="gold" x2="0" y2="1">
+      <stop stop-color="#ffecbd"/>
+      <stop offset="1" stop-color="#f3cc82"/>
+    </linearGradient>
+  </defs>
+  <rect x=".5" y=".5" width="231" height="45" rx="12" fill="url(#gold)" stroke="#bd9248"/>
+  <path d="M32 13v13m-5-5 5 5 5-5m-13 6v4h16v-4" stroke="#241a0b" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="137" y="28.5" text-anchor="middle" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#201707">Download for macOS</text>
+</svg>
