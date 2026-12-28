@@ -209,3 +209,34 @@ test "reflow full width inserts keep their soft boundary" {
     t.resize(5, 3)
     assert t.line(0) == Option.Some("中文") && t.cursor_x() == 4
 }
+
+test "height-only resize preserves the hidden primary ring and cursor" {
+    let t = Terminal.new(8, 3, 2)
+    t.feed("old\r\nfirst\r\nsecond\r\nthird\r\nfourth\x1b[?1049hALT")
+    t.resize(8, 2)
+    t.resize(8, 3)
+    t.resize(8, 2)
+    assert t.alternate() && t.history_len() == 0 && t.line(0) == Option.Some("ALT")
+    t.feed("\x1b[?1049l")
+    assert !t.alternate() && t.history_len() == 2
+    assert t.history(0) == Option.Some("first") && t.history(1) == Option.Some("second")
+    assert t.line(0) == Option.Some("third") && t.line(1) == Option.Some("fourth")
+    assert t.cursor_x() == 6 && t.cursor_y() == 1
+}
+
+test "height-only resize keeps unwrapped primary rows and saved cursor while hidden" {
+    let line = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    let t = Terminal.new(40, 4, 20)
+    t.feed("\x1b[32m${line}\x1b[0m\r\nab\r\ncd\r\nfour\r\n\x1b[4;5H\x1b7\x1b[2;1H\x1b[?1049hALT")
+    t.resize(40, 2)
+    t.resize(40, 4)
+    t.resize(40, 2)
+    assert t.alternate() && t.line(0) == Option.Some("ALT")
+    t.feed("\x1b[?1049l")
+    assert t.history_len() == 1 && t.history(0) == Option.Some(line)
+    assert t.line(0) == Option.Some("ab") && t.line(1) == Option.Some("cd")
+    assert t.cursor_x() == 0 && t.cursor_y() == 1
+    assert t.screen.saved.x == 4 && t.screen.saved.y == 1
+    t.feed("\x1b8X")
+    assert t.line(1) == Option.Some("cd  X")
+}

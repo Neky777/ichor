@@ -1,0 +1,63 @@
+namespace ichor
+
+test "run_glyph decodes plain two-byte pairs as unit width" {
+    let g = run_glyph([0xd0, 0x96], 0)
+    assert g.scalar == 0x416 && g.width == 1
+    let mixed = run_glyph(['o', 0xd1, 0x8f], 1)
+    assert mixed.scalar == 0x44f && mixed.width == 1
+    let latin = run_glyph([0xc3, 0xa9], 0)
+    assert latin.scalar == 0xe9 && latin.width == 1
+    let edge = run_glyph([0xd5, 0xbf], 0)
+    assert edge.scalar == 0x57f && edge.width == 1
+}
+
+test "run_glyph leaves malformed split and special scalars to step" {
+    assert run_glyph([0xd0], 0).width == 0
+    assert run_glyph([0xd0, 0x41], 0).width == 0
+    assert run_glyph([0xc0, 0x80], 0).width == 0
+    assert run_glyph([0xd0, 0xc0], 0).width == 0
+    assert run_glyph([0xc2, 0x80], 0).width == 0
+    assert run_glyph([0xd2, 0x83], 0).width == 0
+    assert run_glyph([0xe0, 0x80, 0xaf], 0).width == 0
+    assert run_glyph([0xed, 0xa0, 0x80], 0).width == 0
+    assert run_glyph([0xf0, 0x9f, 0x98, 0x80], 0).width == 0
+    let cjk = run_glyph([0xe4, 0xb8, 0xad], 0)
+    assert cjk.scalar == 0x4e2d && cjk.width == 2
+}
+
+test "short Cyrillic and mixed runs keep cells and cursor" {
+    let t = Terminal.new(8, 1, 0)
+    t.feed("Привет")
+    assert t.line(0) == Option.Some("Привет")
+    assert t.cursor_x() == 6
+    assert t.cell(0, 0) == Option.Some(Cell { scalar: 0x41f })
+    assert t.cell(5, 0) == Option.Some(Cell { scalar: 0x442 })
+
+    let m = Terminal.new(10, 1, 0)
+    m.feed("ok Жук!")
+    assert m.line(0) == Option.Some("ok Жук!")
+    assert m.cursor_x() == 7
+    assert m.cell(3, 0) == Option.Some(Cell { scalar: 0x416 })
+}
+
+test "plain pairs do not change wide glyphs or combining clusters" {
+    let t = Terminal.new(6, 1, 0)
+    t.feed("Ж中и́A")
+    assert t.line(0) == Option.Some("Ж中и́A")
+    assert t.cursor_x() == 5
+    assert t.cell(0, 0) == Option.Some(Cell { scalar: 0x416 })
+    assert t.cell(1, 0) == Option.Some(Cell { scalar: 0x4e2d, mark: 0 })
+    assert t.cell(2, 0) == Option.Some(Cell { scalar: 0 })
+    assert t.cell(3, 0) == Option.Some(Cell { scalar: 0x438, mark: 0x301 })
+    assert t.cell(4, 0) == Option.Some(Cell { scalar: 65 })
+}
+
+test "malformed UTF-8 still falls back to replacement and ASCII" {
+    let t = Terminal.new(4, 1, 0)
+    t.feed([0xd0, 'A'])
+    assert t.line(0) == Option.Some("�A")
+    let open = Terminal.new(4, 1, 0)
+    open.feed([0xd1])
+    open.finish()
+    assert open.line(0) == Option.Some("�")
+}

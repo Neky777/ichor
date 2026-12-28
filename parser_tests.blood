@@ -174,3 +174,49 @@ test "parser CAN and SUB cancel partial sequences and string terminators" {
         assert p.step(0x80) == Action.Print(0xfffd)
     }
 }
+
+test "short CSI spans reset stale fields and stop at the final byte" {
+    let p = Parser {}
+    for i in 0..100 {
+        for code in 0x40..0x7f {
+            p.prefix = '?'
+            p.intermediate = '$'
+            p.count = 3
+            let data = [0x1bu8, '[', ('0' + (i / 10).to_u8()), ('0' + (i % 10).to_u8()), code.to_u8(), 'x']
+            let span = p.csi_span(data)
+            assert span.used == 5 && span.final_byte == code.to_u8()
+            assert p.count == 1 && p.params[0] == i && p.is_ground()
+            assert p.prefix == 0 && p.intermediate == 0
+        }
+    }
+    let span = p.csi_span(b"\x1b[0mX")
+    assert span.used == 4 && span.final_byte == 'm'
+    assert p.count == 1 && p.params[0] == 0 && p.is_ground()
+}
+
+test "short CSI falls back on incomplete fields and embedded bytes" {
+    let p = Parser {}
+    let partial = p.csi_span(b"\x1b[12")
+    assert partial.used == 4 && partial.final_byte == 0 && !p.is_ground()
+    assert p.step('3') == Action.None && p.step('G') == Action.Csi('G')
+    assert p.params[0] == 123
+    let list = p.csi_span(b"\x1b[1;2H")
+    assert list.used == 6 && list.final_byte == 'H' && p.count == 2
+    assert p.params[0] == 1 && p.params[1] == 2
+    let split = p.csi_span(b"\x1b[3\rK")
+    assert split.used == 3 && split.final_byte == 0 && !p.is_ground()
+    assert p.step(13) == Action.Control(13) && p.step('K') == Action.Csi('K')
+    assert p.params[0] == 3
+}
+
+test "combined and split CRLF preserve margins, wrap and line history" {
+    let joined = Terminal.new(4, 3, 2)
+    let split = Terminal.new(4, 3, 2)
+    let input = b"1234\r\nA\r\nBCDE\r\n\x1b[2;3r1234\r\n5678\r\nZ"
+    joined.feed(input)
+    for i in 0..input.len() { split.feed(input[i..i+1]) }
+    assert joined.cursor_x() == split.cursor_x() && joined.cursor_y() == split.cursor_y()
+    assert joined.history_len() == split.history_len()
+    for i in 0..joined.history_len() { assert joined.history(i) == split.history(i) }
+    for i in 0..3 { assert joined.line(i) == split.line(i) }
+}

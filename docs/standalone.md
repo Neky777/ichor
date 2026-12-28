@@ -35,7 +35,7 @@ replace the copy in Applications with the new release.
 
 ## Build and run
 
-Use an Apple Silicon Mac with macOS 26 or later, Metal, the Apple command line tools and [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23). From the repository root, run the following commands.
+Use an Apple Silicon Mac with macOS 26 or later, Metal, the Apple command line tools and [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25). From the repository root, run the following commands.
 
 ```sh
 make app

@@ -22,7 +22,7 @@ font and whether the headless snapshot is correct.
 
 ## Test a change
 
-The basic suite needs Blood 0.0.23, Make and Python 3.9+.
+The basic suite needs Blood 0.0.25, Make and Python 3.9+.
 
 ```sh
 make check test

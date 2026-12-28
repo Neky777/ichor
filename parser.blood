@@ -189,6 +189,22 @@ struct CsiSpan { used: u64, final_byte: u8 = 0 }
 // A partial sequence, cancellation or embedded control resumes in step.
 fn Parser.csi_span(mut p: Parser, bytes: [u8]) -> CsiSpan {
     p.clear_fields()
+    // A single short parameter is common in SGR, erase and cursor moves.
+    // Commit only when the final byte is present. Partial input, long
+    // numbers and separators still go through the streaming state machine.
+    if bytes.len() >= 4 && bytes[2] >= '0' && bytes[2] <= '9' {
+        let value = (bytes[2] - '0').to_u64()
+        let end: u64 = 3
+        if bytes[3] >= '0' && bytes[3] <= '9' {
+            value = value * 10 + (bytes[3] - '0').to_u64()
+            end = 4
+        }
+        if end < bytes.len() && bytes[end] >= 0x40 && bytes[end] <= 0x7e {
+            p.count = 1
+            p.params[0] = value
+            return CsiSpan { used: end + 1, final_byte: bytes[end] }
+        }
+    }
     p.mode = .Csi
     let i: u64 = 2
     while i < bytes.len() {

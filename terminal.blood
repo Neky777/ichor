@@ -342,7 +342,16 @@ pub fn Terminal.feed(mut t: Terminal, data: [u8]) {
                 if span.final_byte != 0 { t.csi(span.final_byte) }
                 continue
             }
-            if byte == 13 || byte == 10 { t.control(byte); i += 1; continue }
+            if byte == 13 {
+                t.screen.at(0, t.cursor_y())
+                i += 1
+                if i < data.len() && data[i] == 10 {
+                    t.screen.linefeed(t.rev)
+                    i += 1
+                }
+                continue
+            }
+            if byte == 10 { t.screen.linefeed(t.rev); i += 1; continue }
             if ((byte >= 32 && byte <= 126) || (byte >= 0xc2 && byte <= 0xef))
                 && t.modes.wrap && !t.modes.insert {
                 let used = t.screen.put_run(data[i..], t.rev)

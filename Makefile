@@ -1,6 +1,6 @@
 BLOOD ?= $(if $(wildcard .work/toolchain/blood),.work/toolchain/blood,blood)
 PYTHON ?= python3
-BLOOD_VERSION = 0.0.23
+BLOOD_VERSION = 0.0.25
 SOURCES := $(wildcard *.blood)
 
 .PHONY: all toolchain check test bench demo

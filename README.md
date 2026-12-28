@@ -28,9 +28,15 @@
 
 <p align="center">Created by <a href="https://github.com/Neky777">Neky</a> for NEKYIA</p>
 
+**Source 0.13.0** · [Measurements and reproduction](docs/engine-013.md) · The DMG above is still Preview 6.
+
+On an Apple M1 Pro, 100,000 synthetic agent updates went from **31.83 to 28.39 ms** with the latest engine and Blood toolchain. Changing only the terminal height now reuses retained rows.
+
 A build rewrites its progress line a hundred times. You see one line change.
 An agent reading the terminal can ask for just that row. ICHOR parses the
 byte stream once and lets each reader track its own revision.
+
+### Earlier cross-engine comparison
 
 [![Time to process 100,000 synthetic agent updates in memory on Apple M1 Pro. ICHOR 31.6 ms, libghostty-vt 46.1 ms, alacritty_terminal 78.6 ms and kitty Screen 95.1 ms.](docs/agent-replay.svg)](docs/replay.md)
 
@@ -44,7 +50,7 @@ memory. Input latency and GPU rendering are outside the timer.
 
 ## Try it
 
-Use Make and [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23).
+Use Make and [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25).
 Keep Blood with its bundled standard library. Put the executable on your
 `PATH` or set `BLOOD` to its absolute path.
 
@@ -115,7 +121,7 @@ The [installation guide](docs/standalone.md#install-the-preview) covers verifica
 The standalone terminal runs without NEKYIA, Blood or Xcode.
 
 To build from source on an Apple silicon Mac with macOS 26 or later,
-install the Xcode Command Line Tools and Blood 0.0.23. Run these commands from the repository root.
+install the Xcode Command Line Tools and Blood 0.0.25. Run these commands from the repository root.
 
 ```sh
 make app

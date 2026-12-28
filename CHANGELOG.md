@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0 · 2026-12-28
+
+- Build with Blood 0.0.25. Transfer row ownership during resize and reuse contiguous rows when only the height changes.
+- Handle short numeric CSI commands and CRLF pairs directly. Check chunk boundaries, cursor restoration, UTF-8 and hidden history.
+- Keep the C header unchanged. Add [replay samples and a resize comparison](docs/engine-013.md). Standalone builds use preview number 7.
+
 ## 0.12.0-preview.6 · Standalone macOS app · 2026-12-28
 
 - Package ICHOR for Apple silicon and macOS 26 or later in a drag-to-install DMG. The preview uses an ad hoc signature and has no Apple notarization.
