@@ -68,6 +68,21 @@ int main() {
         for (auto p : pixels(12, 4)) assert(p.r == 69 && p.g == 69 && p.b == 69);
         printf("Metal pixels: heart=%u ZWJ=%u smile=%u partial=%u, masks and conceal OK\n",
                red, joined, yellow, partial);
+        grid.selection = NSMakeRange(NSNotFound, 0);
+        const char *theme = "\033[0m\033[2J\033[H.\033[48;2;0;0;0m \033[0m";
+        assert(ichor_feed(t, (const uint8_t *)theme, strlen(theme)));
+        draw();
+        grid.projectColor = ^uint32_t(uint32_t code, uint32_t rgb, BOOL background) {
+            return !code && background ? 0x123456u : rgb;
+        };
+        draw();
+        auto dot = pixels(0, 1);
+        assert(dot.front().r == 0x12 && dot.front().g == 0x34 && dot.front().b == 0x56);
+        for (auto p : pixels(1, 1)) assert(!p.r && !p.g && !p.b);
+        for (auto p : pixels(2, cols-2)) assert(p.r == 0x12 && p.g == 0x34 && p.b == 0x56);
+        grid.projectColor = nil;
+        draw();
+        for (auto p : pixels(2, cols-2)) assert(!p.r && !p.g && !p.b);
         assert(ichor_destroy(t));
         blood_thread_leave();
     }

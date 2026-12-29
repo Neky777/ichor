@@ -357,7 +357,12 @@ struct TileRow {
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = target;
     pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-    pass.colorAttachments[0].clearColor = MTLClearColorMake(0,0,0,1);
+    // Blank cells skip tile emission. Clear them with the same default background
+    // as glyph cells, including the uncovered margin at the edge of the drawable.
+    auto project = _projectColor;
+    const uint32_t paper = project ? project(0, 0, YES) : 0;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(
+        ((paper >> 16) & 255) / 255.0, ((paper >> 8) & 255) / 255.0, (paper & 255) / 255.0, 1);
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> encoder = [cb renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return nil;
@@ -388,7 +393,6 @@ struct TileRow {
         first = count;
     };
     // Resolve each run once. Keep host callbacks out of the per-glyph path.
-    auto project = _projectColor;
     uint32_t lastFG = UINT32_MAX, lastBG = UINT32_MAX, fg = 0, bg = 0;
     bool allowBackground = false;
     for (uint32_t y = 0; y < _rows; ++y) {
@@ -454,8 +458,8 @@ struct TileRow {
             if (lastBG != c.bg || allowBackground != adjust) {
                 lastBG = c.bg;
                 allowBackground = adjust;
-                bg = color(c.bg, 0);
-                if (project) bg = project(c.bg, bg, adjust);
+                bg = color(c.bg, paper);
+                if (project && c.bg) bg = project(c.bg, bg, adjust);
             }
             const auto flags = c.flags | (selected ? 512u : cursor ? (_inactiveCursor ? 1024u : 256u) : 0u);
             tiles[count++] = Tile{x | (y << 16), fg, bg, uint16_t(glyph | ((width - 1) << 13)), uint16_t(flags)};

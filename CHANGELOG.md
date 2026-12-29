@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Use the host’s projected default background across the Metal grid, including empty cells and margins. Explicit SGR colors still take precedence.
+
 ## 0.13.0 · 2026-12-28
 
 - Build with Blood 0.0.25. Transfer row ownership during resize and reuse contiguous rows when only the height changes.
